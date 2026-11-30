@@ -1,6 +1,6 @@
 // Dependency-free UI wiring tests. Run from the repository root with jsc -m.
 import { TransferRequests, describeIntent, userScope, exactAmount } from '../src/js/transfer-requests.js';
-import { validateIban, formatIban, italianIbanParts } from '../src/js/iban.js';
+import { validateIban, formatIban } from '../src/js/iban.js';
 
 const tests = [];
 const test = (name, run) => tests.push({ name, run });
@@ -129,9 +129,9 @@ function boot(shared = null, initialHash = '') {
         const call = { url, ...options }; env.calls.push(call); return env.respond(call);
     };
     const source = '"use strict";\n' + readFile('src/intermesh-ui/src/js/app.js').replace(/^import .*;$/gm, '');
-    const run = new Function('Keycloak', 'TransferRequests', 'describeIntent', 'userScope', 'exactAmount', 'validateIban', 'formatIban', 'italianIbanParts', 'window', 'document',
+    const run = new Function('Keycloak', 'TransferRequests', 'describeIntent', 'userScope', 'exactAmount', 'validateIban', 'formatIban', 'window', 'document',
         'navigator', 'fetch', 'console', 'alert', 'setInterval', 'clearInterval', 'setTimeout', source);
-    run(Keycloak, TransferRequests, describeIntent, userScope, exactAmount, validateIban, formatIban, italianIbanParts, window, document, navigator, fetch,
+    run(Keycloak, TransferRequests, describeIntent, userScope, exactAmount, validateIban, formatIban, window, document, navigator, fetch,
         { log() {}, error() {} }, message => { throw new Error(message); },
         callback => { intervals.set(++intervalID, callback); return intervalID; },
         id => intervals.delete(id), () => {});
@@ -143,7 +143,7 @@ function boot(shared = null, initialHash = '') {
             for (const listener of [...visibilityListeners]) listener();
         } };
 }
-const recipientIban = 'DE89370400440532013000';
+const recipientIban = 'DE1100002002';
 function fill(ui, amount = '12.30', target = recipientIban) {
     ui.get('sourceAccount').value = 'ACC-A';
     ui.get('targetAccount').value = target;
@@ -1152,12 +1152,12 @@ for (const status of [404, 503]) {
 
 test('Dashboard abbreviates only the returned IBAN while the Account view and clipboard retain its full value', async () => {
     const ui = bootWithAccount();
-    const iban = 'IT99X0306905000000100004001';
+    const iban = 'IT7400004001';
     ui.env.respondAccount = async url => url.includes('/transactions') ? reply(200, [])
         : reply(200, { ...accountFixture(), iban });
     await settle();
     const summary = ui.get('dashboardAccountSummary');
-    assert(summary.textContent.includes('IBAN IT99 … 4001')); assert(!summary.textContent.includes(iban));
+    assert(summary.textContent.includes('IBAN IT74 … 4001')); assert(!summary.textContent.includes(iban));
     assert(summary.textContent.includes('€123.45')); assert(summary.textContent.includes('Balance snapshot'));
     assertNoHTMLParsing(summary);
     ui.navigate('#accountOverview'); assert(ui.get('onboardingTarget').textContent.includes(formatIban(iban)));
@@ -1272,11 +1272,11 @@ test('logout clears recent activity and a late poll cannot restore Dashboard dat
 
 test('review shows exact validated details and allocates no request until explicit confirmation', async () => {
     const ui = bootWithAccount(); await settle(); ui.navigate('#transfers');
-    fill(ui, '12.3', ' de89 3704 0044 0532 0130 00 ');
+    fill(ui, '12.3', ' de11 0000 2002 ');
     ui.get('transferForm').fire('submit'); await settle();
     assert(ui.get('transferReview').open); equal(ui.document.activeElement, ui.get('editTransfer'));
     equal(ui.get('targetAccount').value, recipientIban);
-    equal(ui.get('transferReviewDetails').textContent, 'From accountACC-ARecipient IBANDE89 3704 0044 0532 0130 00Amount€12.30');
+    equal(ui.get('transferReviewDetails').textContent, 'From accountACC-ARecipient IBANDE11 0000 2002Amount€12.30');
     assertNoHTMLParsing(ui.get('transferReviewDetails'));
     equal(ui.env.calls.length, 0); equal(ui.env.uuidCount, 0); equal(ui.env.storage.size, 0);
     ui.get('confirmTransfer').fire('click'); ui.get('confirmTransfer').fire('click'); await settle();
@@ -1339,8 +1339,8 @@ for (const amount of ['0', '-1', '1.001', '1.000', 'NaN', 'Infinity', '1e2', '1,
     });
 }
 
-for (const [iban, message] of [['DE89370400440532013001', 'check digits'], ['DE8937040044053201300', '22 characters'],
-    ['ZZ89370400440532013000', 'country code'], ['<img src=x onerror=alert(1)>', 'country code']]) {
+for (const [iban, message] of [['DE1200002002', 'check digits'], ['DE110000200', '12-character'],
+    ['117900001001', 'country code'], ['<img src=x onerror=alert(1)>', 'country code']]) {
     test(`recipient ${JSON.stringify(iban)} has field-specific format feedback without a recipient lookup`, async () => {
         const ui = boot(); await settle(); fill(ui, '12.30', iban);
         const reads = ui.env.readCalls.length; ui.get('transferForm').fire('submit'); await settle();
@@ -1395,16 +1395,16 @@ test('a known persistence outage is unavailable with an unconfirmed financial ou
     assert(ui.get('transferStatus').textContent.includes('not confirmed')); equal(ui.env.calls.length, 1);
 });
 
-test('Account formats Italian IBAN components while preserving the original clipboard and Dashboard', async () => {
-    const ui = bootWithAccount(); const iban = 'IT60X0542811101000000123456';
+test('Account formats the demo IBAN while preserving the original clipboard and Dashboard', async () => {
+    const ui = bootWithAccount(); const iban = 'IT7900001001';
     ui.env.respondAccount = async url => url.includes('/transactions') ? reply(200, []) : reply(200, { ...accountFixture(), iban });
     await settle();
     const summary = ui.get('onboardingTarget');
-    assert(summary.textContent.includes('IT 60 X 05428 11101 000000123456'));
+    assert(summary.textContent.includes('IT79 0000 1001'));
     const description = summary.children[1].children[1].children[1];
-    assert(description.getAttribute('aria-label').includes('CIN: X, ABI: 05428, CAB: 11101, Account number: 000000123456'));
+    equal(description.textContent, 'IT79 0000 1001');
     assert(summary.textContent.includes('updated snapshot'));
-    assert(ui.get('dashboardAccountSummary').textContent.includes('IBAN IT60 … 3456'));
+    assert(ui.get('dashboardAccountSummary').textContent.includes('IBAN IT79 … 1001'));
     ui.get('copyIban').fire('click'); await settle(); equal(ui.env.clipboardWrites, [iban]);
 });
 
@@ -1428,7 +1428,7 @@ test('History preserves server order and supported fields, with a separate notic
     await settle();
     const table = ui.get('historyTableBody'); equal(table.children.length, 2);
     assert(table.children[0].textContent.includes('TX-NEW')); assert(table.children[1].textContent.includes('TX-OLD'));
-    assert(table.children[0].textContent.includes('DE89 3704 0044 0532 0130 00'));
+    assert(table.children[0].textContent.includes('DE11 0000 2002'));
     assert(table.children[0].textContent.includes('€12.30')); assert(table.children[0].textContent.includes('24 Nov 2026, 12:30'));
     const snapshot = table.textContent;
     ui.env.respondAccount = async () => reply(500, {}); ui.tick(); await settle();
@@ -1451,6 +1451,25 @@ test('legacy saved destination values remain safely visible and recoverable with
     ui.get('checkTransfer').fire('click'); await settle();
     equal(ui.env.calls.length, 1); equal(ui.env.calls[0].method, 'GET');
     equal(ui.env.uuidCount, 1); assert(ui.get('transferStatus').textContent.includes('PENDING'));
+});
+
+test('a saved national-format destination replays unchanged with the same request ID', async () => {
+    let ui = boot(); await settle();
+    const legacy = 'DE89370400440532013000';
+    const requests = new TransferRequests({ storage: ui.window.sessionStorage, crypto: ui.window.crypto,
+        fetch: async () => { throw new Error('No implicit request allowed'); },
+        getClaims: () => ui.env.claims, getToken: async () => 'synthetic-test-token' });
+    const intent = requests.create({ source_account: 'ACC-A', target_account: legacy, amount: '12.30' });
+    ui = boot(ui.env); await settle();
+    assert(ui.get('transferDetails').textContent.includes(legacy)); equal(ui.env.calls.length, 0);
+    ui.env.respond = async () => reply(404, { code: 'TRANSFER_REQUEST_NOT_FOUND' });
+    ui.get('checkTransfer').fire('click'); await settle();
+    ui.env.confirm = true; ui.env.respond = async () => admission(intent.transfer_request_id, 'PENDING');
+    ui.get('replayTransfer').fire('click'); await settle();
+    equal(ui.env.calls.length, 2); equal(ui.env.calls[0].method, 'GET'); equal(ui.env.calls[1].method, 'POST');
+    const sent = JSON.parse(ui.env.calls[1].body);
+    equal(sent.target_account, legacy); equal(sent.transfer_request_id, intent.transfer_request_id);
+    equal(ui.env.uuidCount, 1);
 });
 
 test('a malformed history response is an error and cannot replace the last valid rows or affect Dashboard state', async () => {

@@ -23,9 +23,9 @@ func ibanSQL(t *testing.T, name string) string {
 	return string(content)
 }
 
-func correctedIBAN(t *testing.T, country string, serial int64) string {
+func generatedIBAN(t *testing.T, country string, serial int64) string {
 	t.Helper()
-	value, err := iban.Demo(country, serial)
+	value, err := iban.Generate(country, serial)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,15 +45,15 @@ func seedIBANAccounts(t *testing.T, repo *AccountRepository) {
 func TestDemoIBANSeeds(t *testing.T) {
 	rows := regexp.MustCompile(`VALUES \('([^']+)', '([^']+)', '([^']+)', '([^']+)', ([0-9.]+), ([0-9.]+)\)`).FindAllStringSubmatch(ibanSQL(t, "001.sql"), -1)
 	want := [][]string{
-		{"ACC-1001", "mario.rossi", "IT29B0306905000000100001001", "Mario Rossi", "10000.00", "0.00"},
-		{"ACC-2002", "john.doe", "DE72030690500100002002", "John Doe", "500.00", "0.00"},
-		{"ACC-3003", "giovanni.izzi", "IT40K0306905000000100003003", "Giovanni Luca Izzi", "100.00", "0.00"},
+		{"ACC-1001", "mario.rossi", "IT7900001001", "Mario Rossi", "10000.00", "0.00"},
+		{"ACC-2002", "john.doe", "DE1100002002", "John Doe", "500.00", "0.00"},
+		{"ACC-3003", "giovanni.izzi", "IT5400003003", "Giovanni Luca Izzi", "100.00", "0.00"},
 	}
 	if len(rows) != len(want) {
 		t.Fatal("unexpected seed accounts")
 	}
 	for i, row := range rows {
-		if !reflect.DeepEqual(row[1:], want[i]) || !iban.ValidDemo(row[3]) {
+		if !reflect.DeepEqual(row[1:], want[i]) || !iban.Valid(row[3]) {
 			t.Fatalf("seed identity, balance or IBAN mismatch for %s", row[1])
 		}
 	}
@@ -64,7 +64,7 @@ func TestPostgresAccountCreationIBAN(t *testing.T) {
 	seedIBANAccounts(t, repo)
 	account, err := repo.CreateAccount(dto.AccountCreationPayloadDTO{UserID: "synthetic-owner", HolderName: "Synthetic Owner", InitialDeposit: exactAmount(t, "0")})
 	if err != nil ||
-		account.AccountID != "ACC-4000" || account.IBAN != correctedIBAN(t, "IT", 4000) || account.Balance != 0 {
+		account.AccountID != "ACC-4000" || account.IBAN != generatedIBAN(t, "IT", 4000) || account.Balance != 0 {
 		t.Fatalf("unexpected account creation: %v", err)
 	}
 	stored, err := repo.GetBalance(account.AccountID)
@@ -92,7 +92,7 @@ func TestPostgresAccountCreationIBAN(t *testing.T) {
 	}
 	seen := map[string]bool{account.IBAN: true}
 	for value := range created {
-		if !iban.ValidDemo(value.IBAN) || seen[value.IBAN] || value.UserID != "synthetic-owner" || value.Balance != 12.30 {
+		if !iban.Valid(value.IBAN) || seen[value.IBAN] || value.UserID != "synthetic-owner" || value.Balance != 12.30 {
 			t.Fatal("concurrent creation changed identity, amount or IBAN uniqueness")
 		}
 		seen[value.IBAN] = true
@@ -101,12 +101,16 @@ func TestPostgresAccountCreationIBAN(t *testing.T) {
 		t.Fatal("missing created accounts")
 	}
 	// Reject exhausted identifiers instead of truncating or wrapping account digits.
-	execTestSQL(t, db, `SELECT setval('intermesh_account_seq',999900000000,false)`)
+	execTestSQL(t, db, `SELECT setval('intermesh_account_seq',99999999,false)`)
+	last, err := repo.CreateAccount(dto.AccountCreationPayloadDTO{UserID: "synthetic-owner", InitialDeposit: exactAmount(t, "0")})
+	if err != nil || last.AccountID != "ACC-99999999" || last.IBAN != generatedIBAN(t, "IT", 99_999_999) {
+		t.Fatalf("last supported account sequence failed: %v", err)
+	}
 	if _, err := repo.CreateAccount(dto.AccountCreationPayloadDTO{UserID: "synthetic-owner", InitialDeposit: exactAmount(t, "0")}); err == nil {
 		t.Fatal("out-of-range generation succeeded")
 	}
 	var count int
-	if err := db.QueryRow("SELECT count(*) FROM intermesh_accounts").Scan(&count); err != nil || count != 24 {
+	if err := db.QueryRow("SELECT count(*) FROM intermesh_accounts").Scan(&count); err != nil || count != 25 {
 		t.Fatal("failed generation inserted an account")
 	}
 }
@@ -135,7 +139,7 @@ func TestPostgresDemoInitialization(t *testing.T) {
 	} {
 		account, err := repo.GetBalance(seed.id)
 		if err != nil || account.AccountID != seed.id || account.UserID != seed.owner ||
-			account.IBAN != correctedIBAN(t, seed.country, seed.serial) ||
+			account.IBAN != generatedIBAN(t, seed.country, seed.serial) ||
 			account.Balance != seed.balance || account.FrozenBalance != 0 {
 			t.Fatalf("unexpected seed account: %s (%v)", seed.id, err)
 		}

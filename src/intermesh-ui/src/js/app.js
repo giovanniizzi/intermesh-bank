@@ -1,6 +1,6 @@
 import Keycloak from './libs/keycloak.js';
 import { TransferRequests, describeIntent, userScope, exactAmount } from './transfer-requests.js';
-import { validateIban, formatIban, italianIbanParts } from './iban.js';
+import { validateIban, formatIban } from './iban.js';
 
 // --- MODULE-LEVEL VARIABLES ---
 const GATEWAY_URL = window.location.origin; 
@@ -208,8 +208,6 @@ function showAccount(account) {
         const description = textElement('dd', title === 'IBAN' ? formatIban(text) : text);
         if (title === 'IBAN') {
             description.className = 'iban';
-            const parts = italianIbanParts(text);
-            if (parts) description.setAttribute('aria-label', parts.map(([label, value]) => `${label}: ${value}`).join(', '));
         }
         item.append(textElement('dt', title), description);
         details.append(item);

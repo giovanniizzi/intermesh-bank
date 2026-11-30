@@ -24,7 +24,8 @@ func TestPostgresCreatedIBANHTTPContract(t *testing.T) {
 		strings.NewReader(`{"user_id":"synthetic-owner","holder_name":"Synthetic Owner","initial_deposit":12.30}`)))
 	var account dto.AccountDTO
 	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &account) != nil ||
-		!iban.ValidDemo(account.IBAN) || account.AccountID != "ACC-4000" || account.UserID != "synthetic-owner" || account.Balance != 12.30 {
+		!iban.Valid(account.IBAN) || account.IBAN != "IT0400004000" ||
+		account.AccountID != "ACC-4000" || account.UserID != "synthetic-owner" || account.Balance != 12.30 {
 		t.Fatalf("unexpected account response: HTTP %d", created.Code)
 	}
 	read := httptest.NewRecorder()

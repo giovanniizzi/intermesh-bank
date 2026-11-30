@@ -25,7 +25,7 @@ func (r *AccountRepository) CreateAccount(payload dto.AccountCreationPayloadDTO)
 	}
 
 	accountID := fmt.Sprintf("ACC-%d", nextSerial)
-	demoIBAN, err := iban.Demo("IT", nextSerial)
+	accountIBAN, err := iban.Generate("IT", nextSerial)
 	if err != nil {
 		return account, err
 	}
@@ -34,7 +34,7 @@ func (r *AccountRepository) CreateAccount(payload dto.AccountCreationPayloadDTO)
 		INSERT INTO intermesh_accounts (account_id, user_id, iban, holder_name, balance, frozen_balance) 
 		VALUES ($1, $2, $3, $4, $5, 0.00)
 	`
-	_, err = r.db.Exec(query, accountID, payload.UserID, demoIBAN, payload.HolderName, payload.InitialDeposit)
+	_, err = r.db.Exec(query, accountID, payload.UserID, accountIBAN, payload.HolderName, payload.InitialDeposit)
 	if err != nil {
 		return account, err
 	}
@@ -42,7 +42,7 @@ func (r *AccountRepository) CreateAccount(payload dto.AccountCreationPayloadDTO)
 	account = dto.AccountDTO{
 		AccountID:     accountID,
 		UserID:        payload.UserID,
-		IBAN:          demoIBAN,
+		IBAN:          accountIBAN,
 		HolderName:    payload.HolderName,
 		Balance:       payload.InitialDeposit.Float64(),
 		FrozenBalance: 0.00,

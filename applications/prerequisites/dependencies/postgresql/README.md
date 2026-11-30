@@ -5,7 +5,7 @@ with these scripts in order:
 
 | Script | Contents |
 | --- | --- |
-| [001.sql](001.sql) | Accounts, account sequence and three demo accounts with corrected Italian and German IBANs |
+| [001.sql](001.sql) | Accounts, account sequence and three demo accounts with proprietary 12-character demo IBANs |
 | [002.sql](002.sql) | Transaction history |
 | [003-transfer-requests.sql](003-transfer-requests.sql) | Transfer request tracking, relationships, constraints and indexes |
 
@@ -60,10 +60,13 @@ use fresh browser sessions so discarded transfer request IDs are not reused.
 Accounts created during previous demo sessions and their saved transfer request
 IDs are discarded.
 
-Ledger generates synthetic Italian IBANs from the account sequence using the
-existing bank/branch fields, a fixed-width account number, domestic CIN and
-international MOD-97 check digits. German seed data uses the German national
-structure. These are demo identifiers, not verified customer bank accounts.
+Intermesh Bank uses a proprietary 12-character demo IBAN: two uppercase country
+letters, two MOD-97 check digits and eight account digits taken directly from the
+positive account sequence (`1` through `99,999,999`). It does not claim ISO 13616
+compliance or apply national banking rules. New accounts retain the `IT` prefix;
+the three seeds are `IT7900001001`, `DE1100002002` and `IT5400003003`, with unchanged
+account IDs, owners and starting balances. Deploy the matching Ledger and UI
+with a clean demo initialization; existing rows are not automatically converted.
 
 Recipient IBAN format checks run in the frontend. The transfer API preserves its
 opaque destination-string contract. Server-side recipient validation would need

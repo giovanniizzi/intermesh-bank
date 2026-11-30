@@ -55,15 +55,17 @@ then run the modules from the repository root:
 
 ```sh
 command -v jsc
+jsc -m src/intermesh-ui/tests/iban.test.js
 jsc -m src/intermesh-ui/tests/transfer-requests.test.js
 jsc -m src/intermesh-ui/tests/app.test.js
 ```
 
 The tests exercise request persistence, replay/duplicate confirmation, identity
 changes, exact amount serialization and safe DOM rendering using synthetic browser
-fixtures. They are not real-browser or mesh tests. `jsc` is not Node.js; the UI
-wiring fixture also uses its `readFile` function, so a different runner needs
-explicit compatibility work.
+fixtures. Go and frontend IBAN tests share format/checksum examples for the
+proprietary 12-character demo identifiers. They are not real-browser or mesh tests.
+`jsc` is not Node.js; the UI wiring fixture also uses its `readFile` function, so a
+different runner needs explicit compatibility work.
 
 The UI container starts Nginx after replacing `PLACEHOLDER_KEYCLOAK_URL` using
 `KEYCLOAK_URL`. Merely opening the source HTML does not perform this substitution.

@@ -98,13 +98,14 @@ func TestOrchestratorLedgerPostgres(t *testing.T) {
 		}
 		id := s.id()
 		s.plan(t, 200, false)
-		expect(t, s.post(s.intent(id, "12.30", false), s.token(t, "alice")), 200, "", "")
-		tx := s.transaction(t, id, "APPROVED", "12.30", "", false)
+		intent := strings.Replace(s.intent(id, "12.30", false), "TEST-DESTINATION", "DE1100002002", 1)
+		expect(t, s.post(intent, s.token(t, "alice")), 200, "", "")
+		tx := s.transaction(t, id, "APPROVED", "12.30", "", false, "DE1100002002")
 		var rows []map[string]any
 		if err := json.Unmarshal(history(), &rows); err != nil {
 			t.Fatal(err)
 		}
-		if len(rows) != 1 || len(rows[0]) != 5 || rows[0]["transaction_id"] != tx || rows[0]["target_iban"] != "TEST-DESTINATION" || rows[0]["amount"] != 12.30 || rows[0]["status"] != "APPROVED" || rows[0]["timestamp"] == "" {
+		if len(rows) != 1 || len(rows[0]) != 5 || rows[0]["transaction_id"] != tx || rows[0]["target_iban"] != "DE1100002002" || rows[0]["amount"] != 12.30 || rows[0]["status"] != "APPROVED" || rows[0]["timestamp"] == "" {
 			t.Fatalf("nonempty history contract changed: %v", rows)
 		}
 		s.balances(t, "987.70", "0.00")
@@ -413,8 +414,12 @@ func (s *stack) balances(t *testing.T, balance, frozen string) {
 	}
 }
 
-func (s *stack) transaction(t *testing.T, id, state, amount, parent string, duplicate bool) string {
+func (s *stack) transaction(t *testing.T, id, state, amount, parent string, duplicate bool, expectedDestination ...string) string {
 	t.Helper()
+	target := "TEST-DESTINATION"
+	if len(expectedDestination) != 0 {
+		target = expectedDestination[0]
+	}
 	var tx, gotState, gotAmount, gotParent, decision, issuer, subject, source, destination string
 	var approved bool
 	if err := s.db.QueryRow(`SELECT t.transaction_id,t.status,t.amount::text,COALESCE(t.ordinary_transaction_id,''),
@@ -423,7 +428,7 @@ func (s *stack) transaction(t *testing.T, id, state, amount, parent string, dupl
 		WHERE transfer_request_id=$1`, id).Scan(&tx, &gotState, &gotAmount, &gotParent, &approved, &decision, &issuer, &subject, &source, &destination); err != nil {
 		t.Fatal(err)
 	}
-	if len(tx) != 42 || !strings.HasPrefix(tx, "TX-IM-") || gotState != state || gotAmount != amount || gotParent != parent || approved != duplicate || decision != "ADMITTED" || issuer != s.issuer || subject != "synthetic-alice" || source != "SOURCE" || destination != "TEST-DESTINATION" {
+	if len(tx) != 42 || !strings.HasPrefix(tx, "TX-IM-") || gotState != state || gotAmount != amount || gotParent != parent || approved != duplicate || decision != "ADMITTED" || issuer != s.issuer || subject != "synthetic-alice" || source != "SOURCE" || destination != target {
 		t.Fatalf("invalid persisted transaction association/state for request %s", id)
 	}
 	return tx
