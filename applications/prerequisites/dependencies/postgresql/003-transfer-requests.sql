@@ -1,5 +1,3 @@
-BEGIN;
-
 CREATE TABLE intermesh_transfer_requests (
     transfer_request_id UUID PRIMARY KEY,
     issuer TEXT NOT NULL
@@ -86,4 +84,3 @@ CREATE INDEX ix_intermesh_pending_transfer
     ON intermesh_transactions (source_account_id, target_iban, amount)
     WHERE status = 'PENDING';
 
-COMMIT;

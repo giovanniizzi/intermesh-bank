@@ -1,3 +1,6 @@
+DROP TABLE IF EXISTS intermesh_transactions;
+DROP TABLE IF EXISTS intermesh_transfer_requests;
+
 DROP TABLE IF EXISTS intermesh_accounts;
 DROP SEQUENCE IF EXISTS intermesh_account_seq;
 
