@@ -155,6 +155,25 @@ function confirmSubmission(ui) {
     if (ui.get('transferReview').open) ui.get('confirmTransfer').fire('click');
 }
 
+test('the favicon is declared, packaged at the web root and contains valid icon frames', () => {
+    const html = readFile('src/intermesh-ui/src/index.html');
+    assert(html.includes('<link rel="icon" href="/favicon.ico" type="image/x-icon" sizes="16x16 32x32">'));
+    assert(/COPY\s+src\/\s+\/usr\/share\/nginx\/html\//.test(readFile('src/intermesh-ui/Containerfile')));
+    const bytes = readFile('src/intermesh-ui/src/favicon.ico', 'binary');
+    const icon = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    equal([icon.getUint16(0, true), icon.getUint16(2, true), icon.getUint16(4, true)], [0, 1, 2]);
+    for (const [i, size] of [16, 32].entries()) {
+        const entry = 6 + i * 16;
+        const length = icon.getUint32(entry + 8, true);
+        const offset = icon.getUint32(entry + 12, true);
+        equal([icon.getUint8(entry), icon.getUint8(entry + 1)], [size, size]);
+        assert(offset >= 38 && offset + length <= bytes.byteLength);
+        equal(icon.getUint32(offset, true), 40);
+        equal([icon.getInt32(offset + 4, true), icon.getInt32(offset + 8, true)], [size, size * 2]);
+        equal([icon.getUint16(offset + 12, true), icon.getUint16(offset + 14, true)], [1, 32]);
+    }
+});
+
 test('the module boots once, binds every control and never submits automatically', async () => {
     const ui = boot(); await settle();
     equal([...ui.html.matchAll(/<script[^>]*src="js\/app.js"/g)].length, 1);
