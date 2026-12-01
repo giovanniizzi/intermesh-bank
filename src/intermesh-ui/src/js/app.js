@@ -161,9 +161,9 @@ function renderDashboardAccount(state, message) {
         summary.append(accountBalancePanel(appState.account), textElement('p', `Account ${appState.account.account_id}`));
         const iban = appState.account.iban.trim();
         if (iban.length > 8) {
-            const abbreviatedIban = textElement('p', `IBAN ${iban.slice(0, 4)} … ${iban.slice(-4)}`);
-            abbreviatedIban.className = 'dashboard-iban';
-            summary.append(abbreviatedIban);
+            const fullIban = textElement('p', `IBAN ${formatIban(iban)}`);
+            fullIban.className = 'dashboard-iban';
+            summary.append(fullIban);
         }
     }
     renderDashboardActivity();

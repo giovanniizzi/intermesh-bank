@@ -1094,7 +1094,7 @@ test('Dashboard shares real balance and only three safe recent rows with History
     await settle();
     const summary = ui.get('dashboardAccountSummary'), recent = ui.get('recentTransactionsList');
     assert(summary.textContent.includes('€123.45')); assert(summary.textContent.includes('Balance snapshot'));
-    assert(!summary.textContent.includes('SYNTHETIC-IBAN'));
+    assert(summary.textContent.includes('IBAN SYNTHETIC-IBAN'));
     equal(recent.children.length, 3); equal(ui.get('historyTableBody').children.length, 5);
     assert(recent.textContent.includes(hostile)); assert(recent.textContent.includes('23 Nov 2026, 12:30'));
     assert(recent.textContent.includes('€12.30')); assertNoHTMLParsing(recent);
@@ -1169,14 +1169,14 @@ for (const status of [404, 503]) {
     });
 }
 
-test('Dashboard abbreviates only the returned IBAN while the Account view and clipboard retain its full value', async () => {
+test('Dashboard shows the full formatted IBAN while the Account view and clipboard retain its full value', async () => {
     const ui = bootWithAccount();
     const iban = 'IT7400004001';
     ui.env.respondAccount = async url => url.includes('/transactions') ? reply(200, [])
         : reply(200, { ...accountFixture(), iban });
     await settle();
     const summary = ui.get('dashboardAccountSummary');
-    assert(summary.textContent.includes('IBAN IT74 … 4001')); assert(!summary.textContent.includes(iban));
+    equal(summary.children.find(child => child.classes.has('dashboard-iban')).textContent, 'IBAN IT74 0000 4001');
     assert(summary.textContent.includes('€123.45')); assert(summary.textContent.includes('Balance snapshot'));
     assertNoHTMLParsing(summary);
     ui.navigate('#accountOverview'); assert(ui.get('onboardingTarget').textContent.includes(formatIban(iban)));
@@ -1184,7 +1184,7 @@ test('Dashboard abbreviates only the returned IBAN while the Account view and cl
     equal(ui.env.readCalls.length, 2); equal(ui.env.calls.length, 0);
 });
 
-test('Dashboard omits an IBAN abbreviation when the supplied value is too short to abbreviate', async () => {
+test('Dashboard preserves its short-IBAN fallback without changing the account summary', async () => {
     const ui = bootWithAccount();
     ui.env.respondAccount = async url => url.includes('/transactions') ? reply(200, [])
         : reply(200, { ...accountFixture(), iban: 'SHORT' });
@@ -1423,7 +1423,7 @@ test('Account formats the demo IBAN while preserving the original clipboard and 
     const description = summary.children[1].children[1].children[1];
     equal(description.textContent, 'IT79 0000 1001');
     assert(summary.textContent.includes('updated snapshot'));
-    assert(ui.get('dashboardAccountSummary').textContent.includes('IBAN IT79 … 1001'));
+    assert(ui.get('dashboardAccountSummary').textContent.includes('IBAN IT79 0000 1001'));
     ui.get('copyIban').fire('click'); await settle(); equal(ui.env.clipboardWrites, [iban]);
 });
 
