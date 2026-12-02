@@ -7,7 +7,7 @@ with these scripts in order:
 | --- | --- |
 | [001.sql](001.sql) | Accounts, account sequence and three demo accounts with proprietary 12-character demo IBANs |
 | [002.sql](002.sql) | Transaction history |
-| [003-transfer-requests.sql](003-transfer-requests.sql) | Transfer request tracking, relationships, constraints and indexes |
+| [003-transfer-requests.sql](003-transfer-requests.sql) | Transfer request tracking, immutable descriptions, relationships, constraints and indexes |
 
 Use the intended application-owner role and the `public` schema. With the approved
 connection settings supplied through standard PostgreSQL environment variables,
@@ -21,10 +21,10 @@ export PGOPTIONS="${PGOPTIONS:-} -c search_path=public"
 SQL_DIR=applications/prerequisites/dependencies/postgresql
 psql -X -v ON_ERROR_STOP=1 --single-transaction -f "$SQL_DIR/001.sql"
 psql -X -v ON_ERROR_STOP=1 --single-transaction -f "$SQL_DIR/002.sql"
-psql -X -v ON_ERROR_STOP=1 -f "$SQL_DIR/003-transfer-requests.sql"
+psql -X -v ON_ERROR_STOP=1 --single-transaction -f "$SQL_DIR/003-transfer-requests.sql"
 ```
 
-The third script manages its own transaction. Keep applications stopped if any
+Each script runs in one transaction. Keep applications stopped if any
 script fails; do not serve a partially initialized schema. Never place passwords
 or connection strings in command arguments.
 
@@ -55,7 +55,7 @@ Unexpected dependencies must be reviewed rather than removed with `CASCADE`.
 
 After initialization, expect three accounts, zero frozen balances, empty
 transaction and request tables, and an unused sequence starting at 4000. Verify
-ownership and permissions, deploy the corrected Ledger and UI through ACM, then
+ownership and permissions, deploy the matching Ledger, Orchestrator and UI through ACM, then
 use fresh browser sessions so discarded transfer request IDs are not reused.
 Accounts created during previous demo sessions and their saved transfer request
 IDs are discarded.
@@ -77,3 +77,11 @@ funds and marks that transaction APPROVED; unfreeze restores its source funds an
 marks it FAILED. A workflow timeout does not prove either outcome. Status recovery
 reads persisted state without continuing a transfer; retrying a recorded request
 does not rerun Fraud Analytics or complete a PENDING transfer.
+
+Transfer descriptions are optional, single-line text limited to 140 Unicode code
+points after trimming Unicode whitespace. Internal text is preserved. Descriptions
+are stored once on transfer requests and included in same-request intent checks;
+they do not change the source/destination/amount pending-duplicate comparison.
+History shows source-account outgoing activity with its recorded status; it does
+not represent recipient credits. Deploy all three applications together after a
+clean initialization, with writers stopped and no in-flight transfers.

@@ -32,13 +32,14 @@ type TransferIntent struct {
 	RequestID                     TransferRequestID
 	SourceAccountID               string
 	Destination                   string
+	Description                   string
 	Amount                        Amount
 	AllowDuplicatePendingTransfer bool
 }
 
 func (i TransferIntent) Valid() bool {
 	return i.RequestID.Valid() && validReferenceID(i.SourceAccountID) &&
-		validAdmissionText(i.Destination, 34) && i.Amount.Valid(false)
+		validAdmissionText(i.Destination, 34) && i.Amount.Valid(false) && ValidDescription(i.Description)
 }
 
 func validAdmissionText(value string, maximum int) bool {
@@ -75,6 +76,7 @@ func (c TransferRejectionCode) Valid() bool {
 
 type TransferAdmissionResult struct {
 	RequestID                TransferRequestID
+	Description              string
 	Decision                 AdmissionDecision
 	RejectionCode            TransferRejectionCode
 	TransactionID            string

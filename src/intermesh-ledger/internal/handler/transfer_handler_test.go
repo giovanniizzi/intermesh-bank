@@ -259,3 +259,41 @@ func TestProductionTransferRoutesRejectLegacyBypass(t *testing.T) {
 		t.Fatalf("identity-free freeze: %d", w.Code)
 	}
 }
+
+func TestTransferDescriptionHTTP(t *testing.T) {
+	valid := transferTestBody(transferTestID, "12.30", "false")
+	for _, tc := range []struct {
+		raw, want string
+		status    int
+	}{
+		{`null`, "", 200}, {`""`, "", 200}, {`"  Rent ☕  "`, "Rent ☕", 200},
+		{`true`, "", 400}, {`123`, "", 400}, {`{}`, "", 400}, {`[]`, "", 400},
+		{`"bad\nreference"`, "", 400}, {`"\ud800"`, "", 400},
+		{`"` + strings.Repeat("a", 141) + `"`, "", 400},
+	} {
+		stub := &transferRepositoryStub{result: dto.TransferAdmissionResult{Description: tc.want}}
+		body := strings.TrimSuffix(valid, "}") + `,"description":` + tc.raw + `}`
+		response := performTransferRequest(t, transferTestMux(stub), transferTestRequest("POST", "/v1/ledger/freeze", body))
+		if response.Code != tc.status {
+			t.Fatalf("%s: status=%d", tc.raw, response.Code)
+		}
+		if tc.status == 400 && stub.admissions != 0 {
+			t.Fatal("invalid description reached repository")
+		}
+		if tc.status == 200 {
+			var result map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if stub.intent.Description != tc.want || result["description"] != tc.want {
+				t.Fatal("description lost")
+			}
+		}
+	}
+	duplicate := strings.TrimSuffix(valid, "}") + `,"description":"one","description":"two"}`
+	stub := &transferRepositoryStub{}
+	response := performTransferRequest(t, transferTestMux(stub), transferTestRequest("POST", "/v1/ledger/freeze", duplicate))
+	if response.Code != 400 || stub.admissions != 0 {
+		t.Fatal("duplicate description accepted")
+	}
+}

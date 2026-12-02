@@ -18,6 +18,7 @@ type AccountCreationPayloadDTO struct {
 type TransactionHistoryDTO struct {
 	TransactionID string  `json:"transaction_id"`
 	TargetIBAN    string  `json:"target_iban"`
+	Description   string  `json:"description"`
 	Amount        float64 `json:"amount"`
 	Status        string  `json:"status"`
 	Timestamp     string  `json:"timestamp"`

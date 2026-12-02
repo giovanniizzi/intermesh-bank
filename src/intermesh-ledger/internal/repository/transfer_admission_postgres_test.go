@@ -620,3 +620,99 @@ func TestAdmissionCommitErrorClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresDescriptionIdentityAndHistory(t *testing.T) {
+	repo, db := postgresRepository(t)
+	seedAccount(t, db, "SOURCE", "100.00")
+	intent := admissionIntent(t, 1)
+	intent.Description = "Invoice <123> ☕"
+	first := admit(t, repo, intent)
+	if first.Description != intent.Description {
+		t.Fatal("new admission lost description")
+	}
+	before := admissionSnapshot(t, db)
+	replay, err := repo.AdmitTransfer(context.Background(), admissionIdentity(), intent)
+	if err != nil || replay.NewTransactionCreated || replay.Description != intent.Description || replay.TransactionID != first.TransactionID {
+		t.Fatalf("replay lost immutable description: %+v %v", replay, err)
+	}
+	changed := intent
+	changed.Description = "Different reference"
+	if _, err := repo.AdmitTransfer(context.Background(), admissionIdentity(), changed); !errors.Is(err, ErrTransferIntentConflict) {
+		t.Fatalf("changed same-UUID description did not conflict: %v", err)
+	}
+	assertAdmissionUnchanged(t, db, before)
+	recovered, err := repo.GetTransferRequest(context.Background(), admissionIdentity(), intent.RequestID)
+	if err != nil || recovered.Description != intent.Description {
+		t.Fatalf("recovery lost description: %+v %v", recovered, err)
+	}
+	duplicate := admissionIntent(t, 2)
+	duplicate.Description = "Different reference"
+	rejected := rejectAdmission(t, repo, duplicate, dto.DuplicateApprovalRequired, 1)
+	if rejected.Description != duplicate.Description {
+		t.Fatal("rejection lost description")
+	}
+	duplicate.RequestID = admissionIntent(t, 3).RequestID
+	duplicate.AllowDuplicatePendingTransfer = true
+	approved := admit(t, repo, duplicate)
+	if approved.Description != duplicate.Description {
+		t.Fatal("approved duplicate lost own description")
+	}
+	history, err := repo.GetHistory("SOURCE")
+	if err != nil || len(history) != 2 {
+		t.Fatalf("history: %v %v", history, err)
+	}
+	found := map[string]string{}
+	for _, row := range history {
+		found[row.TransactionID] = row.Description
+	}
+	if found[first.TransactionID] != intent.Description || found[approved.TransactionID] != duplicate.Description {
+		t.Fatal("history join changed description")
+	}
+	finalizeAdmission(t, repo, first, true)
+	failed, err := repo.GetTransferRequest(context.Background(), admissionIdentity(), intent.RequestID)
+	if err != nil || failed.Description != intent.Description || failed.TransactionState != "FAILED" {
+		t.Fatalf("compensation changed reference/state: %+v %v", failed, err)
+	}
+	finalizeAdmission(t, repo, approved, false)
+	assertBalances(t, db, "SOURCE", "87.70", "0.00")
+}
+
+func TestPostgresConcurrentDescriptionsSameUUID(t *testing.T) {
+	repo, db := postgresRepository(t)
+	seedAccount(t, db, "SOURCE", "100.00")
+	start := make(chan struct{})
+	type outcome struct {
+		result dto.TransferAdmissionResult
+		err    error
+	}
+	results := make(chan outcome, 2)
+	for _, description := range []string{"Reference A", "Reference B"} {
+		intent := admissionIntent(t, 1)
+		intent.Description = description
+		go func() {
+			<-start
+			result, err := repo.AdmitTransfer(context.Background(), admissionIdentity(), intent)
+			results <- outcome{result, err}
+		}()
+	}
+	close(start)
+	successes, conflicts := 0, 0
+	for range 2 {
+		result := <-results
+		if result.err == nil && result.result.NewTransactionCreated {
+			successes++
+		} else if errors.Is(result.err, ErrTransferIntentConflict) {
+			conflicts++
+		} else {
+			t.Fatalf("unexpected result: %+v", result)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("successes=%d conflicts=%d", successes, conflicts)
+	}
+	assertBalances(t, db, "SOURCE", "87.70", "12.30")
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM intermesh_transactions`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("financial transaction count=%d %v", count, err)
+	}
+}

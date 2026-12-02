@@ -679,7 +679,7 @@ public class AccountLookupSecurityTest {
     private String admissionAcknowledgment() {
         return "{\"status\":\"FROZEN\",\"transfer_request_id\":\"REQUEST_ID\",\"admission_status\":\"ADMITTED\","
                 + "\"transaction_id\":\"TX-KNOWN\",\"transaction_state\":\"PENDING\",\"new_transaction_created\":true,"
-                + "\"duplicate_pending_approved\":false,\"matching_pending_count\":1}";
+                + "\"duplicate_pending_approved\":false,\"matching_pending_count\":1,\"description\":\"\"}";
     }
 
     private Map<String, Object> transferPayload(String source, String target) {
@@ -849,7 +849,8 @@ public class AccountLookupSecurityTest {
                 .body("transfer.freezeRequest.target_account", is("ACC-BOB"))
                 .body("transfer.freezeRequest.amount", is(12.5f))
                 .body("transfer.freezeRequest.allowDuplicatePendingTransfer", is(false))
-                .body("transfer.freezeRequest.size()", is(5))
+                .body("transfer.freezeRequest.size()", is(6))
+                .body("transfer.freezeRequest.description", is(""))
                 .body("transfer.commitRequest", is(Map.of("transaction_id", transactionId, "account_id", "ACC-ALICE", "amount", 12.5f)))
                 .body("transfer.fraudRequest", is(Map.of("source_account", "ACC-ALICE",
                         "target_account", "ACC-BOB", "amount", 12.5f)));
@@ -1554,6 +1555,62 @@ public class AccountLookupSecurityTest {
         given().baseUri(fixtureUri.toString()).get("/test/ledger-calls").then()
                 .body("transfer.freezeCalls", is(1)).body("fraudCalls", is(1))
                 .body("transfer.commitCalls", is(1)).body("transfer.unfreezeCalls", is(0));
+    }
+
+    @Test
+    void descriptionIsNormalizedPersistedReplayedAndRecovered() {
+        String jwt = token(claims("user-a"));
+        var payload = new LinkedHashMap<>(transferPayload("ACC-ALICE", "ACC-BOB"));
+        payload.put("description", "  Invoice <123> ☕  ");
+        String id = (String) payload.get("transfer_request_id");
+        monetaryRequest("transfers", writeJson(payload), jwt).then().statusCode(200)
+                .body("description", is("Invoice <123> ☕"));
+        monetaryRequest("transfers", writeJson(payload), jwt).then().statusCode(200)
+                .body("status", is("REPLAYED")).body("description", is("Invoice <123> ☕"));
+        recover(id, jwt).then().statusCode(200).body("description", is("Invoice <123> ☕"));
+        payload.put("description", "Changed reference");
+        monetaryRequest("transfers", writeJson(payload), jwt).then().statusCode(409)
+                .body("code", is("REQUEST_INTENT_CONFLICT"));
+        given().baseUri(fixtureUri.toString()).get("/test/ledger-calls").then().statusCode(200)
+                .body("transfer.freezeRequest.description", is("Changed reference"))
+                .body("transfer.mutationCalls", is(2)).body("fraudCalls", is(1))
+                .body("transfer.commitCalls", is(1)).body("transfer.unfreezeCalls", is(0));
+    }
+
+    private String writeJson(Object value) {
+        try { return new ObjectMapper().writeValueAsString(value); }
+        catch (Exception e) { throw new AssertionError(e); }
+    }
+
+    @Test
+    void invalidDescriptionsNeverReachLedgerOrFraud() throws Exception {
+        String jwt = token(claims("user-a"));
+        var cases = new ObjectMapper().readTree(java.nio.file.Files.readString(java.nio.file.Path.of(
+                "../intermesh-ledger/internal/dto/testdata/descriptions.json")));
+        for (var input : cases.path("invalid")) {
+            var payload = (com.fasterxml.jackson.databind.node.ObjectNode) new ObjectMapper().valueToTree(transferPayload("ACC-ALICE", "ACC-BOB"));
+            payload.set("description", input);
+            // Escape malformed surrogates instead of letting the HTTP client's UTF-8
+            // encoder replace them before the request reaches the application.
+            String wire = new ObjectMapper().writer()
+                    .with(com.fasterxml.jackson.core.json.JsonWriteFeature.ESCAPE_NON_ASCII).writeValueAsString(payload);
+            monetaryRequest("transfers", wire, jwt).then().statusCode(400);
+        }
+        given().baseUri(fixtureUri.toString()).get("/test/ledger-calls").then().statusCode(200)
+                .body("accountLookups", is(0)).body("transfer.freezeCalls", is(0))
+                .body("transfer.mutationCalls", is(0)).body("fraudCalls", is(0));
+    }
+
+    @Test
+    void uncorrelatedDescriptionAcknowledgmentStopsBeforeFraudAndFinalization() {
+        String jwt = token(claims("user-a"));
+        var payload = new LinkedHashMap<>(transferPayload("ACC-ALICE", "ACC-BOB"));
+        payload.put("description", "Expected reference");
+        transferOutcomes(Map.of("freezeBody", admissionAcknowledgment()));
+        monetaryRequest("transfers", writeJson(payload), jwt).then().statusCode(502);
+        given().baseUri(fixtureUri.toString()).get("/test/ledger-calls").then().statusCode(200)
+                .body("transfer.freezeCalls", is(1)).body("fraudCalls", is(0))
+                .body("transfer.commitCalls", is(0)).body("transfer.unfreezeCalls", is(0));
     }
 
 }

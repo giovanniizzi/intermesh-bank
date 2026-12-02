@@ -21,9 +21,10 @@ public final class LedgerAdmissionResponseDTO {
     public LedgerAdmissionResponseDTO(JsonNode value) {
         if (value == null || !value.isObject()) throw invalid();
         Set<String> fields = Set.of("status", "transfer_request_id", "admission_status", "rejection_code",
-                "transaction_id", "transaction_state", "new_transaction_created", "duplicate_pending_approved", "matching_pending_count");
+                "transaction_id", "transaction_state", "new_transaction_created", "duplicate_pending_approved", "matching_pending_count", "description");
         value.fieldNames().forEachRemaining(key -> { if (!fields.contains(key)) throw invalid(); });
         this.value = value.deepCopy();
+        if (!text("description").equals(it.intermesh.bank.validation.TransferDescriptions.normalize(text("description")))) throw invalid();
         text("status");
         if (!validRequestId(text("transfer_request_id"))) throw invalid();
         text("admission_status");
@@ -63,6 +64,7 @@ public final class LedgerAdmissionResponseDTO {
 
     public static boolean validRequestId(String value) { return value != null && UUID.matcher(value).matches(); }
     public boolean isNew() { return bool("new_transaction_created"); }
+    public String description() { return text("description"); }
     public String transactionId() { return text("transaction_id"); }
     @JsonValue public JsonNode toJson() { return value.deepCopy(); }
 

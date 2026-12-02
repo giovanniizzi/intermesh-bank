@@ -1,5 +1,5 @@
 // Run with: jsc -m src/intermesh-ui/tests/transfer-requests.test.js
-import { TransferRequests, exactAmount, transferBody, describeIntent, REJECTION_MESSAGES, userScope } from '../src/js/transfer-requests.js';
+import { TransferRequests, exactAmount, transferBody, describeIntent, REJECTION_MESSAGES, userScope, normalizeDescription } from '../src/js/transfer-requests.js';
 
 const tests = [];
 const test = (name, run) => tests.push({ name, run });
@@ -8,15 +8,15 @@ function equal(a, b) { assert(JSON.stringify(a) === JSON.stringify(b), `${JSON.s
 function throws(run) { let caught = false; try { run(); } catch { caught = true; } assert(caught, 'Expected rejection'); }
 const values = () => ({ source_account: 'ACC-A', target_account: 'ACC-B', amount: '12.30' });
 const reply = (status, body) => ({ status, json: async () => body });
-const committed = () => reply(200, { ledgerTransferResponseDTO: { status: 'COMMITTED', transaction_id: 'TX-IM-synthetic' } });
+const committed = () => reply(200, { description: '', ledgerTransferResponseDTO: { status: 'COMMITTED', transaction_id: 'TX-IM-synthetic' } });
 function state(id, outcome = 'PENDING', kind = 'RECOVERED', approval = false) {
-    return { status: kind, transfer_request_id: id, admission_status: 'ADMITTED',
+    return { description: '', status: kind, transfer_request_id: id, admission_status: 'ADMITTED',
         transaction_id: 'TX-IM-synthetic', transaction_state: outcome,
         new_transaction_created: kind === 'FROZEN', duplicate_pending_approved: approval, matching_pending_count: 1 };
 }
 function rejected(id, code, recovery = false) {
     return reply(recovery ? 200 : code === 'INSUFFICIENT_FUNDS' ? 422 : 409,
-        { status: recovery ? 'RECOVERED' : 'REJECTED', transfer_request_id: id, admission_status: 'REJECTED',
+        { description: '', status: recovery ? 'RECOVERED' : 'REJECTED', transfer_request_id: id, admission_status: 'REJECTED',
             rejection_code: code, transaction_id: null, transaction_state: null,
             new_transaction_created: false, duplicate_pending_approved: false, matching_pending_count: 1 });
 }
@@ -68,7 +68,7 @@ test('intent is durable before POST; only actual Java fields and bearer authoriz
     await env.client.send(intent.transfer_request_id);
     equal(env.uuidCount, 1);
     equal(env.calls.length, 1);
-    equal(Object.keys(JSON.parse(env.calls[0].body)).sort(), ['allowDuplicatePendingTransfer', 'amount', 'source_account', 'target_account', 'transfer_request_id'].sort());
+    equal(Object.keys(JSON.parse(env.calls[0].body)).sort(), ['description', 'allowDuplicatePendingTransfer', 'amount', 'source_account', 'target_account', 'transfer_request_id'].sort());
     equal(env.calls[0].redirect, 'error');
     equal(env.calls[0].headers, { Authorization: 'Bearer synthetic-test-token', 'Content-Type': 'application/json' });
     assert(!env.storage.getItem(env.client.key).includes('synthetic-test-token'));
@@ -378,6 +378,60 @@ test('customer recovery messages preserve financial uncertainty without infrastr
             assert(!/funds (?:restored|unlocked)|payment completed/i.test(message));
         }
     }
+});
+
+test('description normalization matches the shared Java and Go contract', () => {
+    const cases = JSON.parse(readFile('src/intermesh-ledger/internal/dto/testdata/descriptions.json'));
+    for (const { input, normalized } of cases.valid) equal(normalizeDescription(input), normalized);
+    for (const input of cases.invalid) throws(() => normalizeDescription(input));
+    equal(normalizeDescription(undefined), '');
+});
+
+test('description is immutable across saved replay, recovery and separate duplicate approval', async () => {
+    const env = fixture();
+    const valuesWithDescription = { ...values(), description: '  Invoice <123> ☕  ' };
+    const intent = env.client.create(valuesWithDescription);
+    equal(intent.description, 'Invoice <123> ☕');
+    valuesWithDescription.description = 'Changed';
+    env.respond = async () => { throw new Error('Synthetic loss'); };
+    await env.client.send(intent.transfer_request_id);
+    const original = env.calls[0].body;
+    equal(JSON.parse(original).description, intent.description);
+    env.client = env.open();
+    const copied = env.client.active; copied.description = 'Changed copy';
+    env.respond = async () => reply(200, { ...state(intent.transfer_request_id, 'PENDING', 'REPLAYED'), description: intent.description });
+    await env.client.send(intent.transfer_request_id);
+    equal(env.calls[1].body, original);
+    env.respond = async () => reply(200, { ...state(intent.transfer_request_id), description: 'Different reference' });
+    await env.client.recover(intent.transfer_request_id);
+    equal(env.client.active.notice, 'UNCONFIRMED');
+    equal(env.client.active.description, intent.description);
+    env.respond = async () => reply(200, { ...state(intent.transfer_request_id), description: intent.description });
+    await env.client.recover(intent.transfer_request_id);
+    equal(env.calls[3].method, 'GET');
+    equal(env.client.active.description, intent.description);
+
+    env.client.startNew();
+    const rejectedIntent = env.client.create({ ...values(), description: intent.description });
+    env.respond = async () => {
+        const body = await rejected(rejectedIntent.transfer_request_id, 'DUPLICATE_APPROVAL_REQUIRED').json();
+        return reply(409, { ...body, description: intent.description });
+    };
+    await env.client.send(rejectedIntent.transfer_request_id);
+    const duplicate = env.client.approveDuplicate(rejectedIntent.transfer_request_id);
+    equal(duplicate.description, intent.description);
+    assert(duplicate.transfer_request_id !== rejectedIntent.transfer_request_id);
+});
+
+test('invalid descriptions allocate no request and mismatched commit descriptions remain uncertain', async () => {
+    const env = fixture();
+    throws(() => env.client.create({ ...values(), description: 'x'.repeat(141) }));
+    equal(env.uuidCount, 0); equal(env.calls.length, 0);
+    const intent = env.client.create({ ...values(), description: 'Invoice' });
+    await env.client.send(intent.transfer_request_id); // Fixture acknowledges a different description.
+    equal(env.client.active.outcome, 'UNRESOLVED');
+    equal(env.client.active.description, 'Invoice');
+    equal(env.client.active.notice, 'UNCONFIRMED');
 });
 
 let failed = 0;

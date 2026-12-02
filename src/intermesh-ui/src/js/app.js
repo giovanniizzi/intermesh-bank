@@ -1,5 +1,5 @@
 import Keycloak from './libs/keycloak.js';
-import { TransferRequests, describeIntent, userScope, exactAmount } from './transfer-requests.js';
+import { TransferRequests, describeIntent, userScope, exactAmount, normalizeDescription } from './transfer-requests.js';
 import { validateIban, formatIban } from './iban.js';
 
 // --- MODULE-LEVEL VARIABLES ---
@@ -183,8 +183,10 @@ function renderDashboardActivity() {
         const item = document.createElement('li');
         const description = document.createElement('div');
         const details = document.createElement('div');
-        description.append(textElement('span', transaction.target_iban), textElement('small', formatTimestamp(transaction.timestamp)));
-        details.append(textElement('strong', formatMoney(transaction.amount)), transactionStatus(transaction.status));
+        description.append(textElement('span', transaction.target_iban),
+            textElement('small', transaction.description || 'No description'),
+            textElement('small', formatTimestamp(transaction.timestamp)));
+        details.append(outgoingAmount(transaction.amount), transactionStatus(transaction.status));
         item.append(description, details);
         list.append(item);
     }
@@ -414,7 +416,7 @@ function setupEventListeners() {
         const userID = keycloak.tokenParsed?.preferred_username;
         if (!authenticationBlocked && userID) checkExistingAccount(userID);
     });
-    for (const id of ['sourceAccount', 'targetAccount', 'transferAmount']) {
+    for (const id of ['sourceAccount', 'targetAccount', 'transferAmount', 'transferDescription']) {
         document.getElementById(id).addEventListener('input', () => {
             document.getElementById(id).removeAttribute('aria-invalid');
             document.getElementById(id + 'Error').hidden = true;
@@ -503,6 +505,7 @@ function setupEventListeners() {
             sourceAccountInput.value = activeAccountID || '';
             document.getElementById('targetAccount').value = '';
             document.getElementById('transferAmount').value = '';
+            document.getElementById('transferDescription').value = '';
         });
     });
     document.getElementById('checkTransfer').addEventListener('click', () => {
@@ -628,6 +631,7 @@ function suspendTransferView() {
     sourceAccountInput.value = '';
     document.getElementById('targetAccount').value = '';
     document.getElementById('transferAmount').value = '';
+    document.getElementById('transferDescription').value = '';
     onboardingTarget.textContent = '';
     onboardingTarget.classList.add('hidden');
     document.getElementById('ibanCopyStatus').textContent = '';
@@ -672,7 +676,7 @@ function renderTransferState() {
     saved.value = active?.transfer_request_id || '';
     saved.disabled = unavailable || !requests;
     recovery.hidden = !(requests?.intents.length || transferLoadError || authenticationBlocked);
-    details.textContent = active ? `Request: ${active.transfer_request_id}\nSource: ${active.source_account}\nDestination: ${active.target_account}\nAmount: €${active.amount}\nDuplicate approval: ${active.allowDuplicatePendingTransfer ? 'yes' : 'no'}`
+    details.textContent = active ? `Request: ${active.transfer_request_id}\nSource: ${active.source_account}\nDestination: ${active.target_account}\nAmount: €${active.amount}\nDescription: ${active.description || 'Not provided'}\nDuplicate approval: ${active.allowDuplicatePendingTransfer ? 'yes' : 'no'}`
         + (active.transaction_id ? `\nTransaction: ${active.transaction_id}` : '')
         + (active.confirmation_request_id ? `\nSeparate duplicate request: ${active.confirmation_request_id}` : '') : '';
     status.textContent = transferLoadError
@@ -680,13 +684,14 @@ function renderTransferState() {
         : active ? (busy ? 'Checking your transfer. The saved request and transfer details are unchanged. ' : '') + describeIntent(active)
         : 'Saved requests are retained. Start a new transfer only if you intend to request another payment.';
     if (authenticationBlocked && !sessionEnded) status.textContent = AUTHENTICATION_PAUSED + '\n' + status.textContent;
-    for (const id of ['sourceAccount', 'targetAccount', 'transferAmount']) {
+    for (const id of ['sourceAccount', 'targetAccount', 'transferAmount', 'transferDescription']) {
         document.getElementById(id).readOnly = Boolean(active) || unavailable || !requests;
     }
     if (active) {
         sourceAccountInput.value = active.source_account;
         document.getElementById('targetAccount').value = active.target_account;
         document.getElementById('transferAmount').value = active.amount;
+        document.getElementById('transferDescription').value = active.description;
     }
     document.getElementById('btnTransfer').disabled = !requests || unavailable || Boolean(active) || requests.storageFailed;
     document.getElementById('btnTransfer').textContent = busy ? 'Processing…' : 'Review transfer';
@@ -759,6 +764,7 @@ function reviewTransfer() {
             return value;
         }],
         ['targetAccount', 'target_account', validateIban],
+        ['transferDescription', 'description', normalizeDescription],
         ['transferAmount', 'amount', value => {
             if (!/^[0-9]+(?:\.[0-9]{1,2})?$/.test(value.trim())) {
                 throw new Error('Enter a positive amount with up to two decimal places, using a decimal point.');
@@ -786,7 +792,8 @@ function reviewTransfer() {
     const details = document.getElementById('transferReviewDetails');
     details.replaceChildren();
     for (const [label, value] of [['From account', payload.source_account],
-        ['Recipient IBAN', formatIban(payload.target_account)], ['Amount', transferMoney(payload.amount)]]) {
+        ['Recipient IBAN', formatIban(payload.target_account)], ['Amount', transferMoney(payload.amount)],
+        ['Description', payload.description || 'Not provided']]) {
         const item = document.createElement('div');
         item.append(textElement('dt', label), textElement('dd', value));
         details.append(item);
@@ -809,6 +816,15 @@ function formatMoney(value) {
     return Number.isFinite(value) ? new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR' }).format(value) : 'Unavailable';
 }
 
+// Direction describes the source-account history; status describes its outcome.
+function outgoingAmount(value) {
+    const valid = Number.isFinite(value) && value > 0;
+    const element = textElement('strong', valid ? '−' + formatMoney(value) : 'Unavailable');
+    element.className = 'outgoing-amount';
+    if (valid) element.setAttribute('aria-label', 'Outgoing ' + formatMoney(value));
+    return element;
+}
+
 function formatTimestamp(value) {
     // PostgreSQL timestamps have no timezone here; preserve the Ledger's wall-clock time.
     const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):\d{2}(?:\.\d+)?$/.exec(String(value));
@@ -824,7 +840,7 @@ function renderHistoryMessage(message) {
     document.getElementById('historyTransferLink').hidden = message !== 'No transactions found for this account.' || !activeAccountID;
     const row = document.createElement('tr');
     const cell = textElement('td', message);
-    cell.colSpan = 5;
+    cell.colSpan = 6;
     cell.className = 'empty-state';
     row.append(cell);
     historyTableBody.replaceChildren(row);
@@ -845,11 +861,13 @@ function renderHistoryTable(transactions) {
     for (const tx of transactions) {
         const row = document.createElement('tr');
         const fields = [['strong', tx.transaction_id], ['code', formatIban(tx.target_iban)],
-            ['strong', formatMoney(tx.amount)], ['span', tx.status], ['small', formatTimestamp(tx.timestamp)]];
+            ['p', tx.description || 'No description'], ['strong', tx.amount], ['span', tx.status], ['small', formatTimestamp(tx.timestamp)]];
         for (const [index, [tag, text]] of fields.entries()) {
             const cell = document.createElement('td');
-            const content = tag === 'span' ? transactionStatus(text) : textElement(tag, text);
-            if (index === 2) cell.className = 'amount-cell';
+            const content = tag === 'span' ? transactionStatus(text)
+                : index === 3 ? outgoingAmount(text) : textElement(tag, text);
+            if (index === 2) cell.className = 'description-cell';
+            if (index === 3) cell.className = 'amount-cell';
             cell.append(content);
             row.append(cell);
         }

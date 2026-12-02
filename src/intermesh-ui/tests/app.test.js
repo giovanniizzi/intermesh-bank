@@ -1,5 +1,5 @@
 // Dependency-free UI wiring tests. Run from the repository root with jsc -m.
-import { TransferRequests, describeIntent, userScope, exactAmount } from '../src/js/transfer-requests.js';
+import { TransferRequests, describeIntent, userScope, exactAmount, normalizeDescription } from '../src/js/transfer-requests.js';
 import { validateIban, formatIban } from '../src/js/iban.js';
 
 const tests = [];
@@ -13,10 +13,10 @@ function deferred() {
     return { promise, resolve, reject };
 }
 const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
-const commit = () => reply(200, { ledgerTransferResponseDTO: { status: 'COMMITTED', transaction_id: 'TX-synthetic' } });
+const commit = () => reply(200, { description: '', ledgerTransferResponseDTO: { status: 'COMMITTED', transaction_id: 'TX-synthetic' } });
 function admission(id, state, code) {
     return reply(code ? 409 : 200, { status: code ? 'REJECTED' : 'RECOVERED', transfer_request_id: id,
-        admission_status: code ? 'REJECTED' : 'ADMITTED', rejection_code: code || null,
+        description: '', admission_status: code ? 'REJECTED' : 'ADMITTED', rejection_code: code || null,
         transaction_id: code ? null : 'TX-synthetic', transaction_state: code ? null : state,
         new_transaction_created: false, duplicate_pending_approved: false, matching_pending_count: 1 });
 }
@@ -129,9 +129,9 @@ function boot(shared = null, initialHash = '') {
         const call = { url, ...options }; env.calls.push(call); return env.respond(call);
     };
     const source = '"use strict";\n' + readFile('src/intermesh-ui/src/js/app.js').replace(/^import .*;$/gm, '');
-    const run = new Function('Keycloak', 'TransferRequests', 'describeIntent', 'userScope', 'exactAmount', 'validateIban', 'formatIban', 'window', 'document',
+    const run = new Function('Keycloak', 'TransferRequests', 'describeIntent', 'userScope', 'exactAmount', 'normalizeDescription', 'validateIban', 'formatIban', 'window', 'document',
         'navigator', 'fetch', 'console', 'alert', 'setInterval', 'clearInterval', 'setTimeout', source);
-    run(Keycloak, TransferRequests, describeIntent, userScope, exactAmount, validateIban, formatIban, window, document, navigator, fetch,
+    run(Keycloak, TransferRequests, describeIntent, userScope, exactAmount, normalizeDescription, validateIban, formatIban, window, document, navigator, fetch,
         { log() {}, error() {} }, message => { throw new Error(message); },
         callback => { intervals.set(++intervalID, callback); return intervalID; },
         id => intervals.delete(id), () => {});
@@ -296,17 +296,17 @@ test('history renders hostile financial fields as text and preserves table struc
     equal(table.children.length, 4);
     const row = table.children[0];
     equal(row.tagName, 'TR');
-    equal(row.children.map(cell => cell.tagName), ['TD', 'TD', 'TD', 'TD', 'TD']);
-    equal(row.children.map(cell => cell.children[0].tagName), ['STRONG', 'CODE', 'STRONG', 'SPAN', 'SMALL']);
+    equal(row.children.map(cell => cell.tagName), ['TD', 'TD', 'TD', 'TD', 'TD', 'TD']);
+    equal(row.children.map(cell => cell.children[0].tagName), ['STRONG', 'CODE', 'P', 'STRONG', 'SPAN', 'SMALL']);
     equal(row.children.map(cell => cell.textContent), [hostile.transaction_id, hostile.target_iban,
-        '€12.30', hostile.status, hostile.timestamp]);
-    equal(row.children[3].children[0].className, 'status-pill');
-    equal(table.children.slice(1).map(item => item.children[3].children[0].className),
+        'No description', '−€12.30', hostile.status, hostile.timestamp]);
+    equal(row.children[4].children[0].className, 'status-pill');
+    equal(table.children.slice(1).map(item => item.children[4].children[0].className),
         ['status-pill pending', 'status-pill approved', 'status-pill failed']);
     assertNoHTMLParsing(table);
     ui.get('logoutBtn').fire('click'); await settle();
     equal(table.children.length, 1);
-    equal(table.children[0].children[0].colSpan, 5);
+    equal(table.children[0].children[0].colSpan, 6);
     equal(table.children[0].children[0].className, 'empty-state');
     equal(table.textContent, 'Load or open an account to view its transactions.');
 });
@@ -888,8 +888,8 @@ test('transaction history has distinct loading and error states and preserves da
     ui.tick(); await settle();
     const table = ui.get('historyTableBody');
     equal(table.children[0].children.map(cell => cell.textContent),
-        ['TX-SYNTHETIC', 'SYNTHETIC-IBAN', '€1,234.50', 'Pending', '08 Mar 2026, 14:07']);
-    equal(table.children[0].children[2].className, 'amount-cell');
+        ['TX-SYNTHETIC', 'SYNTHETIC-IBAN', 'No description', '−€1,234.50', 'Pending', '08 Mar 2026, 14:07']);
+    equal(table.children[0].children[3].className, 'amount-cell');
     assert(!ui.get('historyTable').classes.has('is-empty'));
     assert(!ui.get('tableHelp').hidden);
     const previous = table.textContent;
@@ -1295,7 +1295,7 @@ test('review shows exact validated details and allocates no request until explic
     ui.get('transferForm').fire('submit'); await settle();
     assert(ui.get('transferReview').open); equal(ui.document.activeElement, ui.get('editTransfer'));
     equal(ui.get('targetAccount').value, recipientIban);
-    equal(ui.get('transferReviewDetails').textContent, 'From accountACC-ARecipient IBANDE11 0000 2002Amount€12.30');
+    equal(ui.get('transferReviewDetails').textContent, 'From accountACC-ARecipient IBANDE11 0000 2002Amount€12.30DescriptionNot provided');
     assertNoHTMLParsing(ui.get('transferReviewDetails'));
     equal(ui.env.calls.length, 0); equal(ui.env.uuidCount, 0); equal(ui.env.storage.size, 0);
     ui.get('confirmTransfer').fire('click'); ui.get('confirmTransfer').fire('click'); await settle();
@@ -1499,6 +1499,62 @@ test('a malformed history response is an error and cannot replace the last valid
     equal(ui.get('historyTableBody').textContent, 'No transactions found for this account.');
     assert(ui.get('recentTransactionsStatus').textContent.includes('No recent transactions yet.'));
     assert(ui.get('historyTransferLink').hidden);
+});
+
+test('description review, immutable submission and navigation preserve safely rendered text', async () => {
+    const ui = boot(); await settle(); fill(ui);
+    const reference = '<svg/onload=alert(1)> ☕';
+    ui.get('transferDescription').value = '  ' + reference + '  ';
+    ui.get('transferForm').fire('submit');
+    assert(ui.get('transferReviewDetails').textContent.includes(reference));
+    assertNoHTMLParsing(ui.get('transferReviewDetails'));
+    ui.get('transferDescription').value = 'Changed after review';
+    ui.env.respond = async call => reply(200, { description: JSON.parse(call.body).description,
+        ledgerTransferResponseDTO: { status: 'COMMITTED', transaction_id: 'TX-description' } });
+    ui.get('confirmTransfer').fire('click'); await settle();
+    equal(JSON.parse(ui.env.calls[0].body).description, reference);
+    assert(ui.get('transferDescription').readOnly);
+    equal(ui.get('transferDescription').value, reference);
+    ui.navigate('history'); ui.navigate('transfers');
+    equal(ui.get('transferDescription').value, reference);
+    equal(ui.env.calls.length, 1);
+    ui.get('logoutBtn').fire('click'); await settle();
+    equal(ui.get('transferDescription').value, '');
+});
+
+test('invalid description blocks review and financial requests with accessible feedback', async () => {
+    const ui = boot(); await settle(); fill(ui);
+    ui.get('transferDescription').value = '😀'.repeat(141);
+    ui.get('transferForm').fire('submit');
+    assert(!ui.get('transferReview').open);
+    assert(!ui.get('transferDescriptionError').hidden);
+    equal(ui.get('transferDescription').getAttribute('aria-invalid'), 'true');
+    equal(ui.document.activeElement, ui.get('transferDescription'));
+    equal(ui.env.calls.length, 0); equal(ui.env.uuidCount, 0);
+});
+
+test('Dashboard and History show plain descriptions, negative outgoing amounts and distinct financial statuses', async () => {
+    const ui = boot();
+    const reference = '<img src=x onerror=alert(1)>';
+    ui.env.respondAccount = async url => url.includes('/transactions')
+        ? reply(200, ['PENDING', 'APPROVED', 'FAILED'].map(status => ({ transaction_id: 'TX-' + status,
+            target_iban: recipientIban, description: reference, amount: 12.30, status, timestamp: '2026-11-23 12:30:00' })))
+        : reply(200, accountFixture());
+    await settle();
+    for (const container of [ui.get('historyTableBody'), ui.get('recentTransactionsList')]) {
+        assert(container.textContent.includes(reference));
+        assert(container.textContent.includes('−€12.30'));
+        assert(!container.textContent.includes('+€'));
+        for (const label of ['Pending', 'Approved', 'Failed']) assert(container.textContent.includes(label));
+        assertNoHTMLParsing(container);
+    }
+    for (const row of ui.get('historyTableBody').children) {
+        equal(row.children[3].children[0].className, 'outgoing-amount');
+        equal(row.children[3].children[0].getAttribute('aria-label'), 'Outgoing €12.30');
+    }
+    const css = readFile('src/intermesh-ui/src/css/styles.css');
+    assert(css.includes('.outgoing-amount { color: #a52b36;'));
+    assert(css.includes('.description-cell') && css.includes('overflow-wrap: anywhere'));
 });
 
 let failed = 0;

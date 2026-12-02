@@ -6,6 +6,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 public class TransactionHistoryDTO {
     private String transaction_id;
     private String target_iban;
+    private String description;
+    public String getDescription() { return description; }
+    public void setDescription(String description) { this.description = description; }
     private double amount;
     private String status;
     private String timestamp;

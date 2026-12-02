@@ -58,7 +58,10 @@ func (r *AccountRepository) GetBalance(accountID string) (dto.AccountDTO, error)
 }
 
 func (r *AccountRepository) GetHistory(accountID string) ([]dto.TransactionHistoryDTO, error) {
-	rows, err := r.db.Query("SELECT transaction_id, target_iban, amount, status, timestamp::text FROM intermesh_transactions WHERE source_account_id = $1 ORDER BY timestamp DESC", accountID)
+	rows, err := r.db.Query(`SELECT t.transaction_id, t.target_iban, t.amount, t.status, t.timestamp::text, COALESCE(r.description, '')
+        FROM intermesh_transactions t
+        LEFT JOIN intermesh_transfer_requests r ON r.transfer_request_id = t.transfer_request_id
+        WHERE t.source_account_id = $1 ORDER BY t.timestamp DESC`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +70,7 @@ func (r *AccountRepository) GetHistory(accountID string) ([]dto.TransactionHisto
 	history := make([]dto.TransactionHistoryDTO, 0)
 	for rows.Next() {
 		var tx dto.TransactionHistoryDTO
-		if err := rows.Scan(&tx.TransactionID, &tx.TargetIBAN, &tx.Amount, &tx.Status, &tx.Timestamp); err != nil {
+		if err := rows.Scan(&tx.TransactionID, &tx.TargetIBAN, &tx.Amount, &tx.Status, &tx.Timestamp, &tx.Description); err != nil {
 			return nil, err
 		}
 		history = append(history, tx)

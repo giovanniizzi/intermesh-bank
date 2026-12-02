@@ -117,10 +117,11 @@ public class TransferOrchestrator {
 
         LedgerTransactionRequestDTO ledgerTxRequest = new LedgerTransactionRequestDTO(
             requestId, sourceAccount, targetAccount, amount,
-            transferRequestDTO.isAllowDuplicatePendingTransfer()
+            transferRequestDTO.isAllowDuplicatePendingTransfer(), transferRequestDTO.getDescription()
         );
 
         final String frozenTransactionId;
+        final String description;
         try (Response ledgerResp = admit(ledgerTxRequest, identity)) {
             int status = ledgerResp.getStatus();
             if (status != 200 && status != 409 && status != 422) {
@@ -130,6 +131,7 @@ public class TransferOrchestrator {
             try {
                 acknowledgment = readAdmission(ledgerResp);
                 acknowledgment.validate(requestId, false, status, transferRequestDTO.isAllowDuplicatePendingTransfer());
+                if (!transferRequestDTO.getDescription().equals(acknowledgment.description())) throw new IllegalArgumentException("Description mismatch");
             } catch (Exception e) {
                 // Intent conflicts have an error envelope rather than a persisted admission.
                 if (status == 409) return ledgerFailure(ledgerResp, false);
@@ -139,6 +141,7 @@ public class TransferOrchestrator {
                 return Response.status(status).header("Cache-Control", "no-store").entity(acknowledgment).build();
             }
             frozenTransactionId = acknowledgment.transactionId();
+            description = acknowledgment.description();
         } catch (Exception e) {
             LOG.error("[TransferOrchestrator] Ledger freeze outcome was not confirmed.");
             return Response.status(Response.Status.GATEWAY_TIMEOUT)
@@ -200,7 +203,7 @@ public class TransferOrchestrator {
         }
 
         LOG.info("[TransferOrchestrator] Outbound transaction completed successfully.");
-        TransferResponseDTO responseBody = new TransferResponseDTO(commitResp);
+        TransferResponseDTO responseBody = new TransferResponseDTO(commitResp, description);
 
         return Response.ok(responseBody).build();
     }

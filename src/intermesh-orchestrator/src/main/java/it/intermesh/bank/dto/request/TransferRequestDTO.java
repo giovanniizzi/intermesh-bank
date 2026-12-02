@@ -13,6 +13,13 @@ public class TransferRequestDTO {
     private boolean allowDuplicatePendingTransfer;
     private String source_account;
     private String target_account;
+    private String description = "";
+
+    public String getDescription() { return description; }
+    public void setDescription(JsonNode value) {
+        if (value != null && !value.isNull() && !value.isTextual()) throw new IllegalArgumentException("Expected a description string");
+        description = it.intermesh.bank.validation.TransferDescriptions.normalize(value == null || value.isNull() ? null : value.textValue());
+    }
     @JsonDeserialize(using = StrictDecimalDeserializer.class)
     private BigDecimal amount;
 

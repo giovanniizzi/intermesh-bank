@@ -136,6 +136,12 @@
                         <small id="transferAmountHelp">Enter a positive amount with up to two decimal places.</small>
                         <small id="transferAmountError" class="form-error" hidden></small>
                     </div>
+                    <div class="form-group">
+                        <label for="transferDescription">Description (optional)</label>
+                        <input type="text" id="transferDescription" placeholder="What is this transfer for?" aria-describedby="transferDescriptionHelp transferDescriptionError">
+                        <small id="transferDescriptionHelp">Up to 140 characters. You can review this before confirming.</small>
+                        <small id="transferDescriptionError" class="form-error" hidden></small>
+                    </div>
                     <p id="transferError" class="form-error" role="alert" hidden></p>
                     <button type="submit" class="btn btn-primary" id="btnTransfer" disabled>Review transfer</button>
                 </form>
@@ -168,13 +174,14 @@
                             <tr>
                                 <th scope="col">Transaction</th>
                                 <th scope="col">Recipient IBAN</th>
+                                <th scope="col">Description</th>
                                 <th scope="col" class="amount-cell">Amount</th>
                                 <th scope="col">Status</th>
                                 <th scope="col">Date &amp; time</th>
                             </tr>
                         </thead>
                         <tbody id="historyTableBody">
-                            <tr><td colspan="5" class="empty-state">Load or open an account to view its transactions.</td></tr>
+                            <tr><td colspan="6" class="empty-state">Load or open an account to view its transactions.</td></tr>
                         </tbody>
                     </table>
                 </div>

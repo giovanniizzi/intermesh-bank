@@ -9,6 +9,7 @@ CREATE TABLE intermesh_transfer_requests (
     target_iban VARCHAR(34) NOT NULL CHECK (target_iban ~ '[^[:space:]]'),
     amount NUMERIC(15,2) NOT NULL
         CHECK (amount > 0 AND amount <= 9999999999999.99),
+    description TEXT NOT NULL DEFAULT '' CHECK (char_length(description) <= 140),
     allow_duplicate_pending_transfer BOOLEAN NOT NULL,
     admission_status VARCHAR(8) NOT NULL,
     rejection_code VARCHAR(40),

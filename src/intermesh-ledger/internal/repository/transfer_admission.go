@@ -103,18 +103,18 @@ func (r *AccountRepository) AdmitTransfer(ctx context.Context, identity dto.Veri
 	if code == "" && !sufficient {
 		code = dto.InsufficientFunds
 	}
-	result := dto.TransferAdmissionResult{RequestID: intent.RequestID, Decision: dto.AdmissionAdmitted, RejectionCode: code}
+	result := dto.TransferAdmissionResult{RequestID: intent.RequestID, Description: intent.Description, Decision: dto.AdmissionAdmitted, RejectionCode: code}
 	var rejection any
 	if code != "" {
 		result.Decision, rejection = dto.AdmissionRejected, string(code)
 	}
 	registered, err := tx.ExecContext(ctx, `INSERT INTO intermesh_transfer_requests
 		(transfer_request_id,issuer,subject,source_account_id,target_iban,amount,
-		allow_duplicate_pending_transfer,admission_status,rejection_code)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		allow_duplicate_pending_transfer,admission_status,rejection_code,description)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		ON CONFLICT (transfer_request_id) DO NOTHING`, string(intent.RequestID), identity.Issuer,
 		identity.Subject, intent.SourceAccountID, intent.Destination, intent.Amount,
-		intent.AllowDuplicatePendingTransfer, string(result.Decision), rejection)
+		intent.AllowDuplicatePendingTransfer, string(result.Decision), rejection, intent.Description)
 	if err != nil {
 		return empty, admissionFailure("register request", err)
 	}
@@ -155,7 +155,7 @@ func loadTransferRequest(ctx context.Context, tx *sql.Tx, identity dto.VerifiedT
 	var approved, consistent sql.NullBool
 	err := tx.QueryRowContext(ctx, `SELECT r.issuer,r.subject,
 		r.source_account_id = $2 AND r.target_iban = $3 AND r.amount = $4
-		AND r.allow_duplicate_pending_transfer = $5,
+		AND r.allow_duplicate_pending_transfer = $5 AND r.description = $6, r.description,
 		r.admission_status,r.rejection_code,t.transaction_id,t.status,t.duplicate_pending_approved,
 		t.source_account_id = r.source_account_id AND t.target_iban = r.target_iban AND t.amount = r.amount
 		AND t.duplicate_pending_approved = r.allow_duplicate_pending_transfer
@@ -167,8 +167,8 @@ func loadTransferRequest(ctx context.Context, tx *sql.Tx, identity dto.VerifiedT
 		LEFT JOIN intermesh_transactions AS t ON t.transfer_request_id = r.transfer_request_id
 		LEFT JOIN intermesh_transactions AS p ON p.transaction_id = t.ordinary_transaction_id
 		WHERE r.transfer_request_id = $1`, string(intent.RequestID), intent.SourceAccountID,
-		intent.Destination, intent.Amount, intent.AllowDuplicatePendingTransfer).
-		Scan(&issuer, &subject, &termsMatch, &result.Decision, &code, &transactionID, &state, &approved, &consistent)
+		intent.Destination, intent.Amount, intent.AllowDuplicatePendingTransfer, intent.Description).
+		Scan(&issuer, &subject, &termsMatch, &result.Description, &result.Decision, &code, &transactionID, &state, &approved, &consistent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, false, nil
 	}

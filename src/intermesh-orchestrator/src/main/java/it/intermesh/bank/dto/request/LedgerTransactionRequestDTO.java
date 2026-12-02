@@ -10,8 +10,11 @@ public class LedgerTransactionRequestDTO {
     private String account_id;
     private BigDecimal amount;
     private String target_account;
+    private final String description;
+    public String getDescription() { return description; }
 
-    public LedgerTransactionRequestDTO(String requestId, String accountId, String targetAccount, BigDecimal amount, boolean approval) {
+    public LedgerTransactionRequestDTO(String requestId, String accountId, String targetAccount, BigDecimal amount, boolean approval, String description) {
+        this.description = description;
         this.transfer_request_id = requestId;
         this.allowDuplicatePendingTransfer = approval;
         this.account_id = accountId;

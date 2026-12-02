@@ -22,11 +22,11 @@ func TestHistoryRepositoryAndHTTPContract(t *testing.T) {
 	iterationFailure := errors.New("synthetic iteration failure")
 	closeFailure := errors.New("synthetic close failure")
 	first := dto.TransactionHistoryDTO{TransactionID: "TX-A", TargetIBAN: "TEST-IBAN-A", Amount: 12.30,
-		Status: "APPROVED", Timestamp: "2026-11-23 12:30:00"}
+		Description: "Invoice <123>", Status: "APPROVED", Timestamp: "2026-11-23 12:30:00"}
 	second := dto.TransactionHistoryDTO{TransactionID: "TX-B", TargetIBAN: "TEST-IBAN-B", Amount: 0.01,
 		Status: "PENDING", Timestamp: "2026-11-22 10:00:00"}
 	row := func(tx dto.TransactionHistoryDTO) []driver.Value {
-		return []driver.Value{tx.TransactionID, tx.TargetIBAN, tx.Amount, tx.Status, tx.Timestamp}
+		return []driver.Value{tx.TransactionID, tx.TargetIBAN, tx.Amount, tx.Status, tx.Timestamp, tx.Description}
 	}
 	for _, tc := range []struct {
 		name     string
@@ -42,7 +42,7 @@ func TestHistoryRepositoryAndHTTPContract(t *testing.T) {
 		{name: "one", rows: [][]driver.Value{row(first)}, want: []dto.TransactionHistoryDTO{first}},
 		{name: "multiple", rows: [][]driver.Value{row(first), row(second)}, want: []dto.TransactionHistoryDTO{first, second}},
 		{name: "query error", queryErr: queryFailure, wantErr: queryFailure},
-		{name: "scan error after valid row", rows: [][]driver.Value{row(first), {"TX-B", "TEST-IBAN-B", "invalid amount", "PENDING", second.Timestamp}}, scanErr: true},
+		{name: "scan error after valid row", rows: [][]driver.Value{row(first), {"TX-B", "TEST-IBAN-B", "invalid amount", "PENDING", second.Timestamp, ""}}, scanErr: true},
 		{name: "iteration error before rows", nextErr: iterationFailure, wantErr: iterationFailure},
 		{name: "iteration error after valid row", rows: [][]driver.Value{row(first)}, nextErr: iterationFailure, wantErr: iterationFailure},
 		{name: "close error at end of rows", rows: [][]driver.Value{row(first)}, closeErr: closeFailure, wantErr: closeFailure},
@@ -92,7 +92,7 @@ func TestHistoryRepositoryAndHTTPContract(t *testing.T) {
 						t.Fatalf("unexpected history: got %#v (%v), want %#v", history, err, tc.want)
 					}
 				}
-				if len(state.args) != 1 || state.args[0].Value != "ACC-TEST" || !strings.Contains(state.query, "WHERE source_account_id = $1 ORDER BY timestamp DESC") {
+				if len(state.args) != 1 || state.args[0].Value != "ACC-TEST" || !strings.Contains(state.query, "WHERE t.source_account_id = $1 ORDER BY t.timestamp DESC") {
 					t.Fatalf("history query scope/order changed: %s %v", state.query, state.args)
 				}
 				if tc.queryErr == nil && !state.closed {
@@ -138,7 +138,7 @@ func (c historyConn) QueryContext(_ context.Context, query string, args []driver
 	return &historyRows{state: c.state}, nil
 }
 func (*historyRows) Columns() []string {
-	return []string{"transaction_id", "target_iban", "amount", "status", "timestamp"}
+	return []string{"transaction_id", "target_iban", "amount", "status", "timestamp", "description"}
 }
 func (r *historyRows) Close() error { r.state.closed = true; return r.state.closeErr }
 func (r *historyRows) Next(values []driver.Value) error {

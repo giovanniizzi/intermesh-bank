@@ -380,6 +380,7 @@ public class JwtSecurityTestResource implements QuarkusTestResourceLifecycleMana
     private Map<String, Object> admissionBody(String id, SyntheticAdmission admission, String status, boolean created) {
         Map<String, Object> result = new java.util.LinkedHashMap<>();
         result.put("status", status);
+        result.put("description", admission.intent().get("description"));
         result.put("transfer_request_id", id);
         result.put("admission_status", admission.rejection() == null ? "ADMITTED" : "REJECTED");
         result.put("transaction_id", admission.transactionId());
@@ -428,7 +429,7 @@ public class JwtSecurityTestResource implements QuarkusTestResourceLifecycleMana
             if (caller.size() != 3 || !(request.get("transfer_request_id") instanceof String id)
                     || !id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
                     || !(request.get("allowDuplicatePendingTransfer") instanceof Boolean)
-                    || !request.keySet().equals(java.util.Set.of("transfer_request_id", "account_id", "target_account", "amount", "allowDuplicatePendingTransfer"))) {
+                    || !request.keySet().equals(java.util.Set.of("transfer_request_id", "account_id", "target_account", "amount", "allowDuplicatePendingTransfer", "description"))) {
                 respond(exchange, 400, Map.of("error", "Invalid admission")); return;
             }
             requestId = id.toLowerCase(java.util.Locale.ROOT);

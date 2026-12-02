@@ -46,6 +46,22 @@ export function exactAmount(raw) {
     return cents.slice(0, -2) + '.' + cents.slice(-2);
 }
 
+// Unicode White_Space, code-point length and control rules match Java and Go.
+export function normalizeDescription(value) {
+    if (value == null) return '';
+    if (typeof value !== 'string' || /[\u0000-\u001f\u007f-\u009f]/.test(value)) {
+        throw new Error('Enter a single-line description of up to 140 characters.');
+    }
+    for (const character of value) {
+        const code = character.codePointAt(0);
+        if (code >= 0xD800 && code <= 0xDFFF) throw new Error('Description contains invalid text.');
+    }
+    const normalized = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+    if (/[\u2028\u2029]/.test(normalized)) throw new Error('Enter a single-line description of up to 140 characters.');
+    if ([...normalized].length > 140) throw new Error('Description must contain no more than 140 characters.');
+    return normalized;
+}
+
 function accountText(value, maximum, source = false) {
     return typeof value === 'string' && value.trim() !== '' && [...value].length <= maximum
         && !/[\u0000-\u001f\u007f-\u009f]/.test(value) && (!source || !/\s/.test(value));
@@ -61,6 +77,7 @@ export function transferBody(intent) {
         transfer_request_id: intent.transfer_request_id,
         source_account: intent.source_account,
         target_account: intent.target_account,
+        description: intent.description,
         allowDuplicatePendingTransfer: intent.allowDuplicatePendingTransfer
     });
     return fields.slice(0, -1) + ',"amount":' + intent.amount + '}';
@@ -69,11 +86,11 @@ export function transferBody(intent) {
 function resultFor(status, body, intent, recovery) {
     const unknown = { notice: 'UNCONFIRMED' };
     if (!body || typeof body !== 'object' || Array.isArray(body)) return unknown;
-    if (!recovery && status === 200 && body.ledgerTransferResponseDTO?.status === 'COMMITTED'
+    if (!recovery && status === 200 && body.description === intent.description && body.ledgerTransferResponseDTO?.status === 'COMMITTED'
             && validTransactionId(body.ledgerTransferResponseDTO.transaction_id)) {
         return { outcome: 'APPROVED', notice: '', transaction_id: body.ledgerTransferResponseDTO.transaction_id };
     }
-    if (body.transfer_request_id?.toLowerCase?.() === intent.transfer_request_id.toLowerCase()
+    if (body.description === intent.description && body.transfer_request_id?.toLowerCase?.() === intent.transfer_request_id.toLowerCase()
             && typeof body.new_transaction_created === 'boolean'
             && typeof body.duplicate_pending_approved === 'boolean'
             && Number.isSafeInteger(body.matching_pending_count) && body.matching_pending_count >= 0) {
@@ -153,12 +170,13 @@ export class TransferRequests {
 
     validSavedIntent(intent) {
         try {
-            const fields = ['transfer_request_id', 'source_account', 'target_account', 'amount',
+            const fields = ['transfer_request_id', 'source_account', 'target_account', 'amount', 'description',
                 'allowDuplicatePendingTransfer', 'outcome', 'notice', 'transaction_id', 'rejection_code',
                 'created_at', 'confirmation_request_id'];
             return intent && Object.keys(intent).every(key => fields.includes(key)) && UUID.test(intent.transfer_request_id)
                 && accountText(intent.source_account, 50, true) && accountText(intent.target_account, 34)
                 && typeof intent.allowDuplicatePendingTransfer === 'boolean' && exactAmount(intent.amount) === intent.amount
+                && typeof intent.description === 'string' && normalizeDescription(intent.description) === intent.description
                 && OUTCOMES.has(intent.outcome) && typeof intent.notice === 'string'
                 && (intent.transaction_id === null || validTransactionId(intent.transaction_id))
                 && (intent.rejection_code === null || Object.hasOwn(REJECTION_MESSAGES, intent.rejection_code))
@@ -211,11 +229,12 @@ export class TransferRequests {
         if (!accountText(values.source_account, 50, true) || !accountText(values.target_account, 34)
                 || typeof approval !== 'boolean') throw new Error('Enter a valid source account and destination.');
         const amount = exactAmount(values.amount);
+        const description = normalizeDescription(values.description);
         if (typeof this.crypto?.randomUUID !== 'function') throw new Error('Creating a secure transfer reference requires a supported browser and HTTPS.');
         const id = this.crypto.randomUUID();
         if (!UUID.test(id) || this.data.intents.some(intent => intent.transfer_request_id === id)) throw new Error('Could not create a unique transfer reference.');
         return { transfer_request_id: id, source_account: values.source_account,
-            target_account: values.target_account, amount, allowDuplicatePendingTransfer: approval,
+            target_account: values.target_account, amount, description, allowDuplicatePendingTransfer: approval,
             outcome: 'UNRESOLVED', notice: '', transaction_id: null, rejection_code: null,
             created_at: new Date().toISOString(), confirmation_request_id: null };
     }

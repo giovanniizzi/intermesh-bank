@@ -152,6 +152,8 @@ h3 { font-size: 15px; font-weight: 600; margin-bottom: 16px; }
 .banking-table code { color: #52637a; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
 .banking-table small { color: var(--text-muted); font-size: 11px; white-space: nowrap; }
 .amount-cell { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.outgoing-amount { color: #a52b36; white-space: nowrap; }
+.banking-table .description-cell { min-width: 10rem; max-width: 24rem; white-space: normal; overflow-wrap: anywhere; }
 .empty-state { text-align: center; color: var(--text-muted); padding: 42px 20px !important; font-size: 13px; }
 .banking-table.is-empty { min-width: 0; }
 .banking-table.is-empty thead { display: none; }

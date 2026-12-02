@@ -32,6 +32,7 @@ func (h *TransferHandler) RegisterRoutes(mux *http.ServeMux) {
 }
 
 type transferResponse struct {
+	Description              string                    `json:"description"`
 	Status                   string                    `json:"status"`
 	RequestID                dto.TransferRequestID     `json:"transfer_request_id"`
 	AdmissionStatus          dto.AdmissionDecision     `json:"admission_status"`
@@ -55,7 +56,7 @@ func transferError(w http.ResponseWriter, status int, code, message string) {
 }
 
 func writeTransferResult(w http.ResponseWriter, status int, kind string, result dto.TransferAdmissionResult) {
-	body := transferResponse{Status: kind, RequestID: result.RequestID, AdmissionStatus: result.Decision,
+	body := transferResponse{Description: result.Description, Status: kind, RequestID: result.RequestID, AdmissionStatus: result.Decision,
 		RejectionCode: result.RejectionCode, NewTransactionCreated: result.NewTransactionCreated,
 		DuplicatePendingApproved: result.DuplicatePendingApproved, MatchingPendingCount: result.MatchingPendingCount}
 	if result.TransactionID != "" {
@@ -180,7 +181,7 @@ func decodeTransferIntent(w http.ResponseWriter, r *http.Request) (dto.TransferI
 			return intent, errors.New("invalid field name")
 		}
 		switch name {
-		case "transfer_request_id", "account_id", "target_account", "amount", "allowDuplicatePendingTransfer":
+		case "transfer_request_id", "account_id", "target_account", "amount", "allowDuplicatePendingTransfer", "description":
 		default:
 			return intent, errors.New("unknown field")
 		}
@@ -197,7 +198,7 @@ func decodeTransferIntent(w http.ResponseWriter, r *http.Request) (dto.TransferI
 		return intent, err
 	}
 	var extra json.RawMessage
-	if err := decoder.Decode(&extra); err != io.EOF || len(fields) != 5 {
+	if err := decoder.Decode(&extra); err != io.EOF {
 		return intent, errors.New("incomplete or trailing JSON")
 	}
 	for _, field := range []struct {
@@ -212,6 +213,12 @@ func decodeTransferIntent(w http.ResponseWriter, r *http.Request) (dto.TransferI
 			return intent, errors.New("null field")
 		}
 		if err := json.Unmarshal(fields[field.name], field.target); err != nil {
+			return intent, err
+		}
+	}
+	if raw, exists := fields["description"]; exists {
+		intent.Description, err = dto.DecodeDescription(raw)
+		if err != nil {
 			return intent, err
 		}
 	}
