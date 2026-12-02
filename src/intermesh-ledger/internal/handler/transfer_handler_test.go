@@ -16,7 +16,7 @@ import (
 const transferTestID = "00000000-0000-4000-8000-000000000001"
 
 func transferTestBody(id, amount, approval string) string {
-	return fmt.Sprintf(`{"transfer_request_id":%q,"account_id":"SOURCE","target_account":"TEST-RECIPIENT-IBAN","amount":%s,"allowDuplicatePendingTransfer":%s}`, id, amount, approval)
+	return fmt.Sprintf(`{"transfer_request_id":%q,"account_id":"SOURCE","target_account":"IT7900001001","beneficiary_name":"Mario Rossi","amount":%s,"allowDuplicatePendingTransfer":%s}`, id, amount, approval)
 }
 
 func transferTestRequest(method, path, body string) *http.Request {
@@ -83,7 +83,7 @@ func TestTransferHTTPStrictJSON(t *testing.T) {
 		strings.Replace(valid, `"transfer_request_id":"`+transferTestID+`"`, `"transfer_request_id":null`, 1),
 		strings.Replace(valid, transferTestID, "not-a-uuid", 1),
 		strings.Replace(valid, `"SOURCE"`, `null`, 1),
-		strings.Replace(valid, `"TEST-RECIPIENT-IBAN"`, `true`, 1),
+		strings.Replace(valid, `"IT7900001001"`, `true`, 1),
 		strings.Replace(valid, `"amount":12.30`, `"amount":12.30,"amount":1`, 1),
 		strings.Replace(valid, `"amount":12.30`, `"AMOUNT":12.30`, 1),
 		strings.Replace(valid, `"amount":12.30`, `"amount":12.30,"issuer":"forged"`, 1),

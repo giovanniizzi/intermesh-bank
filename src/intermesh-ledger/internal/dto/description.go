@@ -29,14 +29,23 @@ func ValidDescription(value string) bool {
 	return err == nil && normalized == value
 }
 
-// encoding/json replaces unpaired escaped surrogates; reject them before decoding.
 func DecodeDescription(raw json.RawMessage) (string, error) {
-	if !utf8.Valid(raw) {
-		return "", errors.New("invalid description encoding")
-	}
 	if string(raw) == "null" {
 		return "", nil
 	}
+	value, err := decodeJSONString(raw)
+	if err != nil {
+		return "", err
+	}
+	return NormalizeDescription(value)
+}
+
+// encoding/json replaces unpaired escaped surrogates; reject them before decoding.
+func decodeJSONString(raw json.RawMessage) (string, error) {
+	if !utf8.Valid(raw) {
+		return "", errors.New("invalid description encoding")
+	}
+
 	for i := 0; i < len(raw); i++ {
 		if raw[i] != '\\' {
 			continue
@@ -70,5 +79,5 @@ func DecodeDescription(raw json.RawMessage) (string, error) {
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return "", err
 	}
-	return NormalizeDescription(value)
+	return value, nil
 }

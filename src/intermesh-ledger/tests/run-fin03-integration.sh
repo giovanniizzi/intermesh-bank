@@ -39,4 +39,4 @@ trap 'exit 143' TERM
 export INTERMESH_TEST_POSTGRES_SOCKET_DIR="$fixture_dir"
 export INTERMESH_TEST_ORCHESTRATOR_JAR="$repo_dir/src/intermesh-orchestrator/target/quarkus-app/quarkus-run.jar"
 cd "$repo_dir/src/intermesh-ledger"
-go test -race -count=1 -timeout=3m -v ./internal/integration
+go test -race -count=1 -timeout=3m -v ./...

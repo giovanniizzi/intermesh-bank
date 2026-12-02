@@ -405,7 +405,7 @@ public class AccountLookupSecurityTest {
 
     @Test
     void everyBankingEndpointRejectsMismatchedSessionsBeforeAnyDownstreamCall() {
-        for (String endpoint : List.of("/api/v1/accounts", "/api/v1/account/ACC-TEST/transactions", "/api/v1/transfers")) {
+        for (String endpoint : List.of("/api/v1/accounts", "/api/v1/account/ACC-TEST/transactions", "/api/v1/transfers", "/api/v1/beneficiaries/verify")) {
             String session = aliceSession();
             var request = given().cookie("JSESSIONID", session)
                     .header("Authorization", "Bearer " + token(claims("user-b")))
@@ -414,8 +414,10 @@ public class AccountLookupSecurityTest {
             if (endpoint.endsWith("transactions")) {
                 response = request.get(endpoint);
             } else {
-                response = request.body(endpoint.endsWith("transfers")
-                        ? Map.of("transfer_request_id", UUID.randomUUID().toString(), "source_account", "ACC-TEST", "target_account", "ACC-OTHER", "amount", 1)
+                if (endpoint.endsWith("verify")) {
+                    response=request.body(Map.of("source_account","ACC-TEST","target_account","IT7900001001","beneficiary_name","Bob")).post(endpoint);
+                } else response = request.body(endpoint.endsWith("transfers")
+                        ? Map.of("transfer_request_id", UUID.randomUUID().toString(), "source_account", "ACC-TEST", "target_account", "ACC-OTHER", "beneficiary_name", "Bob", "amount", 1)
                         : Map.of("holder_name", "Test Account", "initial_deposit", 100)).post(endpoint);
             }
             response.then().statusCode(403);
@@ -433,6 +435,8 @@ public class AccountLookupSecurityTest {
                 .then().statusCode(401);
         given().cookie("JSESSIONID", session).contentType(ContentType.JSON).body("{}")
                 .post("/api/v1/transfers").then().statusCode(401);
+        given().cookie("JSESSIONID",session).contentType(ContentType.JSON).body("{}")
+                .post("/api/v1/beneficiaries/verify").then().statusCode(401);
         noDownstreamCalls();
     }
 
@@ -449,7 +453,7 @@ public class AccountLookupSecurityTest {
                 .get("/api/v1/account/ACC-TEST/transactions").then().statusCode(200);
         given().cookie("JSESSIONID", session).header("Authorization", "Bearer " + jwt)
                 .contentType(ContentType.JSON)
-                .body(Map.of("transfer_request_id", UUID.randomUUID().toString(), "source_account", "ACC-TEST", "target_account", "ACC-OTHER", "amount", 1))
+                .body(Map.of("transfer_request_id", UUID.randomUUID().toString(), "source_account", "ACC-TEST", "target_account", "ACC-OTHER", "beneficiary_name", "Bob", "amount", 1))
                 .post("/api/v1/transfers").then().statusCode(200);
         given().baseUri(fixtureUri.toString()).get("/test/ledger-calls").then()
                 .body("count", is(6)).body("fraudCalls", is(1));
@@ -534,9 +538,9 @@ public class AccountLookupSecurityTest {
                 .contentType(ContentType.JSON)
                 .body("size()", is(1))
                 .body("[0].transaction_id", is("TX-ACC-ALICE"))
-                .body("[0].target_iban", is("TEST-TARGET-IBAN"))
+                .body("[0].counterparty_iban", is("TEST-TARGET-IBAN"))
                 .body("[0].amount", is(12.5f))
-                .body("[0].status", is("COMMITTED"))
+                .body("[0].status", is("APPROVED")).body("[0].direction", is("OUTGOING"))
                 .body("[0].timestamp", is("2026-01-01 12:00:00+00"));
         assertHistoryCalls(1, 1);
         given().baseUri(fixtureUri.toString()).get("/test/ledger-calls").then()
@@ -679,15 +683,15 @@ public class AccountLookupSecurityTest {
     private String admissionAcknowledgment() {
         return "{\"status\":\"FROZEN\",\"transfer_request_id\":\"REQUEST_ID\",\"admission_status\":\"ADMITTED\","
                 + "\"transaction_id\":\"TX-KNOWN\",\"transaction_state\":\"PENDING\",\"new_transaction_created\":true,"
-                + "\"duplicate_pending_approved\":false,\"matching_pending_count\":1,\"description\":\"\"}";
+                + "\"duplicate_pending_approved\":false,\"matching_pending_count\":1,\"description\":\"\",\"beneficiary_name\":\"Bob\"}";
     }
 
     private Map<String, Object> transferPayload(String source, String target) {
-        return Map.of("transfer_request_id", UUID.randomUUID().toString(), "source_account", source, "target_account", target, "amount", 12.5);
+        return Map.of("transfer_request_id", UUID.randomUUID().toString(), "source_account", source, "target_account", target, "beneficiary_name", "Bob", "amount", 12.5);
     }
 
     private String monetaryBody(String field, String token) {
-        return "{\"transfer_request_id\":\"" + UUID.randomUUID() + "\",\"source_account\":\"ACC-ALICE\",\"target_account\":\"ACC-BOB\",\"holder_name\":\"Test\",\""
+        return "{\"transfer_request_id\":\"" + UUID.randomUUID() + "\",\"source_account\":\"ACC-ALICE\",\"target_account\":\"ACC-BOB\",\"beneficiary_name\":\"Bob\",\"holder_name\":\"Test\",\""
                 + field + "\":" + token + "}";
     }
 
@@ -849,7 +853,7 @@ public class AccountLookupSecurityTest {
                 .body("transfer.freezeRequest.target_account", is("ACC-BOB"))
                 .body("transfer.freezeRequest.amount", is(12.5f))
                 .body("transfer.freezeRequest.allowDuplicatePendingTransfer", is(false))
-                .body("transfer.freezeRequest.size()", is(6))
+                .body("transfer.freezeRequest.size()", is(7))
                 .body("transfer.freezeRequest.description", is(""))
                 .body("transfer.commitRequest", is(Map.of("transaction_id", transactionId, "account_id", "ACC-ALICE", "amount", 12.5f)))
                 .body("transfer.fraudRequest", is(Map.of("source_account", "ACC-ALICE",
@@ -1611,6 +1615,53 @@ public class AccountLookupSecurityTest {
         given().baseUri(fixtureUri.toString()).get("/test/ledger-calls").then().statusCode(200)
                 .body("transfer.freezeCalls", is(1)).body("fraudCalls", is(0))
                 .body("transfer.commitCalls", is(0)).body("transfer.unfreezeCalls", is(0));
+    }
+
+    private Response verifyBeneficiary(String owner, String source, String name) {
+        return given().header("Authorization","Bearer "+token(claims(owner))).header("x-intermesh-user","forged")
+                .contentType(ContentType.JSON).body(Map.of("source_account",source,"target_account","IT7900001001","beneficiary_name",name))
+                .post("/api/v1/beneficiaries/verify");
+    }
+
+    @Test void beneficiaryVerificationRequiresCurrentJwtAndSourceOwnership() {
+        given().contentType(ContentType.JSON).body(Map.of("source_account","ACC-ALICE","target_account","IT7900001001","beneficiary_name","Bob"))
+                .post("/api/v1/beneficiaries/verify").then().statusCode(401);
+        assertTransferState(List.of(),0,100.0f,0.0f);
+        verifyBeneficiary("user-a","ACC-BOB","Bob").then().statusCode(403);
+        assertTransferState(List.of("lookup:ACC-BOB"),0,100.0f,0.0f);
+    }
+
+    @Test void beneficiaryResponsesAreSanitizedAndNeverExecuteFinancialCalls() {
+        for (String name:List.of("Bob","Wrong","Missing","Unavailable","Malformed","Limited")) {
+            resetLedgerCalls();
+            Response response=verifyBeneficiary("user-a","ACC-ALICE",name);
+            int expected=List.of("Unavailable","Malformed").contains(name)?503:name.equals("Limited")?429:200;
+            response.then().statusCode(expected).header("Cache-Control","no-store");
+            String status=name.equals("Bob")?"MATCH":name.equals("Wrong")?"NO_MATCH":"UNAVAILABLE";
+            response.then().body("status",is(status));
+            assertFalse(response.asString().contains("holder_name"));assertFalse(response.asString().contains("Must not escape"));
+            assertTransferState(List.of("lookup:ACC-ALICE","verify"),0,100.0f,0.0f);
+        }
+    }
+
+    @Test void invalidBeneficiaryNamesAndMissingNameReachNoFinancialOperation() throws Exception {
+        var vectors=new ObjectMapper().readTree(java.nio.file.Files.readString(java.nio.file.Path.of("../intermesh-ledger/internal/dto/testdata/beneficiaries.json")));
+        String jwt=token(claims("user-a"));
+        for(var value:vectors.path("invalid")) {
+            var body=new ObjectMapper().valueToTree(transferPayload("ACC-ALICE","IT7900001001"));
+            ((com.fasterxml.jackson.databind.node.ObjectNode)body).set("beneficiary_name",value);
+            given().header("Authorization","Bearer "+jwt).contentType(ContentType.JSON).body(body.toString()).post("/api/v1/transfers").then().statusCode(400);
+        }
+        var missing=new LinkedHashMap<>(transferPayload("ACC-ALICE","IT7900001001"));missing.remove("beneficiary_name");
+        given().header("Authorization","Bearer "+jwt).contentType(ContentType.JSON).body(missing).post("/api/v1/transfers").then().statusCode(400);
+        assertTransferState(List.of(),0,100.0f,0.0f);
+    }
+
+    @Test void confirmedBusinessSettlementFailureDoesNotSendAnotherCompensation() {
+        transferOutcomes(Map.of("commitMode","business-rejection"));
+        transfer("ACC-ALICE","IT7900001001",token(claims("user-a")),null).then().statusCode(422)
+                .body("status",is("SETTLEMENT_REJECTED")).body("transaction_state",is("FAILED"));
+        assertTransferState(List.of("lookup:ACC-ALICE","freeze","fraud","commit"),2,100.0f,0.0f);
     }
 
 }

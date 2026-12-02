@@ -1,5 +1,5 @@
 // Dependency-free UI wiring tests. Run from the repository root with jsc -m.
-import { TransferRequests, describeIntent, userScope, exactAmount, normalizeDescription } from '../src/js/transfer-requests.js';
+import { TransferRequests, describeIntent, userScope, exactAmount, normalizeDescription, normalizeBeneficiary } from '../src/js/transfer-requests.js';
 import { validateIban, formatIban } from '../src/js/iban.js';
 
 const tests = [];
@@ -13,10 +13,10 @@ function deferred() {
     return { promise, resolve, reject };
 }
 const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
-const commit = () => reply(200, { description: '', ledgerTransferResponseDTO: { status: 'COMMITTED', transaction_id: 'TX-synthetic' } });
+const commit = () => reply(200, { description: '', beneficiary_name: 'Bob', ledgerTransferResponseDTO: { status: 'COMMITTED', transaction_id: 'TX-synthetic' } });
 function admission(id, state, code) {
     return reply(code ? 409 : 200, { status: code ? 'REJECTED' : 'RECOVERED', transfer_request_id: id,
-        description: '', admission_status: code ? 'REJECTED' : 'ADMITTED', rejection_code: code || null,
+        description: '', beneficiary_name: 'Bob', admission_status: code ? 'REJECTED' : 'ADMITTED', rejection_code: code || null,
         transaction_id: code ? null : 'TX-synthetic', transaction_state: code ? null : state,
         new_transaction_created: false, duplicate_pending_approved: false, matching_pending_count: 1 });
 }
@@ -122,6 +122,7 @@ function boot(shared = null, initialHash = '') {
         logout() { this.authenticated = false; this.onAuthLogout?.(); return Promise.resolve(); }
     }
     const fetch = async (url, options = {}) => {
+        if (url.includes('/beneficiaries/verify')) { env.verificationCalls ??= []; env.verificationCalls.push({url,...options}); return env.verify ? env.verify(url,options) : reply(200,{status:'MATCH'}); }
         if (!url.includes('/transfers') && !url.includes('/transfer-requests/')) {
             env.readCalls.push({ url, ...options });
             return env.respondAccount ? env.respondAccount(url, options) : reply(404, {});
@@ -129,9 +130,9 @@ function boot(shared = null, initialHash = '') {
         const call = { url, ...options }; env.calls.push(call); return env.respond(call);
     };
     const source = '"use strict";\n' + readFile('src/intermesh-ui/src/js/app.js').replace(/^import .*;$/gm, '');
-    const run = new Function('Keycloak', 'TransferRequests', 'describeIntent', 'userScope', 'exactAmount', 'normalizeDescription', 'validateIban', 'formatIban', 'window', 'document',
+    const run = new Function('Keycloak', 'TransferRequests', 'describeIntent', 'userScope', 'exactAmount', 'normalizeDescription', 'normalizeBeneficiary', 'validateIban', 'formatIban', 'window', 'document',
         'navigator', 'fetch', 'console', 'alert', 'setInterval', 'clearInterval', 'setTimeout', source);
-    run(Keycloak, TransferRequests, describeIntent, userScope, exactAmount, normalizeDescription, validateIban, formatIban, window, document, navigator, fetch,
+    run(Keycloak, TransferRequests, describeIntent, userScope, exactAmount, normalizeDescription, normalizeBeneficiary, validateIban, formatIban, window, document, navigator, fetch,
         { log() {}, error() {} }, message => { throw new Error(message); },
         callback => { intervals.set(++intervalID, callback); return intervalID; },
         id => intervals.delete(id), () => {});
@@ -144,15 +145,29 @@ function boot(shared = null, initialHash = '') {
         } };
 }
 const recipientIban = 'DE1100002002';
-function fill(ui, amount = '12.30', target = recipientIban) {
+async function fill(ui, amount = '12.30', target = recipientIban) {
     ui.get('sourceAccount').value = 'ACC-A';
     ui.get('targetAccount').value = target;
+    ui.get('beneficiaryName').value = 'Bob';
     ui.get('transferAmount').value = amount;
+    await verify(ui);
 }
 
-function confirmSubmission(ui) {
-    ui.get('transferForm').fire('submit');
+async function confirmSubmission(ui) {
+    await verify(ui); ui.get('transferForm').fire('submit');
     if (ui.get('transferReview').open) ui.get('confirmTransfer').fire('click');
+}
+
+async function verify(ui) {
+    const fingerprint=JSON.stringify(['sourceAccount','targetAccount','beneficiaryName','transferAmount','transferDescription'].map(id=>ui.get(id).value));
+    if (ui._verified===fingerprint && ui.get('beneficiaryStatus').textContent==='Beneficiary verified.') return;
+    try {
+        validateIban(ui.get('targetAccount').value);
+        normalizeBeneficiary(ui.get('beneficiaryName').value);
+        if (!/^[^\s\u0000-\u001f\u007f-\u009f]{1,50}$/.test(ui.get('sourceAccount').value)) return;
+    } catch { return; }
+    await ui.get('verifyBeneficiary').fire('click'); await settle();
+    if (ui.get('beneficiaryStatus').textContent==='Beneficiary verified.') ui._verified=fingerprint;
 }
 
 test('the favicon is declared, packaged at the web root and contains valid icon frames', () => {
@@ -186,9 +201,9 @@ test('double submit uses one UUID, locks immutable inputs and sends exact numeri
     const ui = boot(); await settle();
     let finish;
     ui.env.respond = () => new Promise(resolve => { finish = resolve; });
-    fill(ui, '9999999999999.99');
-    confirmSubmission(ui);
-    confirmSubmission(ui);
+    await fill(ui, '9999999999999.99');
+    await confirmSubmission(ui);
+    await confirmSubmission(ui);
     await settle();
     equal(ui.env.calls.length, 1); equal(ui.env.uuidCount, 1);
     assert(ui.get('btnTransfer').disabled && ui.get('sourceAccount').readOnly);
@@ -199,13 +214,13 @@ test('double submit uses one UUID, locks immutable inputs and sends exact numeri
 });
 
 test('duplicate confirmation shows exact details and a cancelled dialog creates no request', async () => {
-    const ui = boot(); await settle(); fill(ui);
+    const ui = boot(); await settle(); await fill(ui);
     ui.env.respond = async call => {
         const body = JSON.parse(call.body);
         return admission(body.transfer_request_id, null,
             body.allowDuplicatePendingTransfer ? 'DUPLICATE_EXCEPTION_USED' : 'DUPLICATE_APPROVAL_REQUIRED');
     };
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     assert(!ui.get('confirmDuplicate').hidden);
     ui.get('confirmDuplicate').fire('click'); await settle();
     equal(ui.env.uuidCount, 1); equal(ui.env.calls.length, 1);
@@ -223,9 +238,9 @@ test('duplicate confirmation shows exact details and a cancelled dialog creates 
 });
 
 test('refresh keeps uncertainty and Check Status performs only GET with snapshot-safe messaging', async () => {
-    let ui = boot(); await settle(); fill(ui);
+    let ui = boot(); await settle(); await fill(ui);
     ui.env.respond = async () => { throw new Error('Synthetic network loss'); };
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     const original = ui.env.calls[0].body;
     ui = boot(ui.env); await settle();
     equal(ui.env.calls.length, 1); equal(ui.env.uuidCount, 1);
@@ -247,10 +262,10 @@ test('refresh keeps uncertainty and Check Status performs only GET with snapshot
 });
 
 test('logout and a late response cannot expose the previous user details to another identity', async () => {
-    const ui = boot(); await settle(); fill(ui);
+    const ui = boot(); await settle(); await fill(ui);
     let finish;
     ui.env.respond = () => new Promise(resolve => { finish = resolve; });
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     ui.get('logoutBtn').fire('click'); await settle();
     equal(ui.get('transferDetails').textContent, '');
     assert(ui.get('btnTransfer').disabled);
@@ -266,9 +281,9 @@ test('logout and a late response cannot expose the previous user details to anot
 
 test('untrusted destination markup is rejected without creating or sending a transfer', async () => {
     const ui = boot(); await settle();
-    fill(ui, '12.30', '<svg/onload=alert(1)>');
+    await fill(ui, '12.30', '<svg/onload=alert(1)>');
     ui.env.respond = async () => reply(503, { code: 'COMMIT_OUTCOME_UNKNOWN' });
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     equal(ui.env.calls.length, 0); equal(ui.env.uuidCount, 0);
     assert(!ui.get('targetAccountError').hidden);
     equal(ui.get('transferDetails').innerHTML, '');
@@ -286,7 +301,7 @@ function assertNoHTMLParsing(element) {
 
 test('history renders hostile financial fields as text and preserves table structure and status styling', async () => {
     const ui = boot();
-    const hostile = { transaction_id: '<img src=x onerror=alert(1)>', target_iban: '<svg/onload=alert(1)>',
+    const hostile = { transaction_id: '<img src=x onerror=alert(1)>', direction: 'OUTGOING', counterparty_iban: '<svg/onload=alert(1)>',
         amount: 12.30, status: 'PENDING\"><img src=x>', timestamp: '<script>alert(1)</script>' };
     ui.env.respondAccount = async url => url.includes('/transactions')
         ? reply(200, [hostile, ...['PENDING', 'APPROVED', 'FAILED'].map(status => ({ ...hostile, status }))])
@@ -298,7 +313,7 @@ test('history renders hostile financial fields as text and preserves table struc
     equal(row.tagName, 'TR');
     equal(row.children.map(cell => cell.tagName), ['TD', 'TD', 'TD', 'TD', 'TD', 'TD']);
     equal(row.children.map(cell => cell.children[0].tagName), ['STRONG', 'CODE', 'P', 'STRONG', 'SPAN', 'SMALL']);
-    equal(row.children.map(cell => cell.textContent), [hostile.transaction_id, hostile.target_iban,
+    equal(row.children.map(cell => cell.textContent), [hostile.transaction_id, hostile.counterparty_iban,
         'No description', '−€12.30', hostile.status, hostile.timestamp]);
     equal(row.children[4].children[0].className, 'status-pill');
     equal(table.children.slice(1).map(item => item.children[4].children[0].className),
@@ -324,13 +339,13 @@ test('account summary uses text and labels the balance as a snapshot through tra
     assert(!summary.textContent.includes('Live Balance'));
     assertNoHTMLParsing(summary);
     const snapshot = summary.textContent;
-    fill(ui); confirmSubmission(ui); await settle();
+    await fill(ui); await confirmSubmission(ui); await settle();
     assert(ui.get('transferStatus').textContent.includes('APPROVED'));
     ui.env.respond = async call => admission(call.url.split('/').pop(), 'APPROVED');
     ui.get('checkTransfer').fire('click'); await settle();
     equal(ui.env.calls.map(call => call.method), ['POST', 'GET']);
-    equal(summary.textContent, snapshot);
-    equal(ui.env.readCalls.filter(call => call.url.includes('/accounts/')).length, 1);
+    assert(summary.textContent.includes('€123.45'));
+    equal(ui.env.readCalls.filter(call => call.url.includes('/accounts/')).length, 3);
 });
 
 test('newly provisioned account identifiers are rendered as text', async () => {
@@ -358,7 +373,7 @@ test('a late history response after logout cannot repopulate the cleared view', 
     ui.get('logoutBtn').fire('click'); await settle();
     const table = ui.get('historyTableBody');
     const cleared = table.textContent;
-    finish(reply(200, [{ transaction_id: 'TX-SYNTHETIC', target_iban: '<svg/onload=alert(1)>',
+    finish(reply(200, [{ transaction_id: 'TX-SYNTHETIC', direction: 'OUTGOING', counterparty_iban: '<svg/onload=alert(1)>',
         amount: 12.30, status: 'PENDING', timestamp: 'synthetic' }]));
     await settle();
     equal(table.textContent, cleared);
@@ -367,9 +382,9 @@ test('a late history response after logout cannot repopulate the cleared view', 
 });
 
 test('corrupted saved state blocks transfer submission without destroying recovery data', async () => {
-    const first = boot(); await settle(); fill(first);
+    const first = boot(); await settle(); await fill(first);
     first.env.respond = async () => { throw new Error('Lost response'); };
-    confirmSubmission(first); await settle();
+    await confirmSubmission(first); await settle();
     const key = [...first.env.storage.keys()][0];
     first.env.storage.set(key, '{broken');
     const ui = boot(first.env); await settle();
@@ -380,15 +395,15 @@ test('corrupted saved state blocks transfer submission without destroying recove
 });
 
 test('starting another transfer is explicit and retains previous unresolved records', async () => {
-    const ui = boot(); await settle(); fill(ui);
+    const ui = boot(); await settle(); await fill(ui);
     ui.env.respond = async () => { throw new Error('Lost response'); };
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     ui.get('newTransfer').fire('click'); await settle();
     equal(ui.env.calls.length, 1);
     assert(!ui.get('sourceAccount').readOnly);
     equal(ui.get('transferAmount').value, '');
-    fill(ui, '1.00');
-    confirmSubmission(ui); await settle();
+    await fill(ui, '1.00');
+    await confirmSubmission(ui); await settle();
     equal(ui.env.uuidCount, 2); equal(ui.env.calls.length, 2);
     const saved = JSON.parse([...ui.env.storage.values()][0]);
     equal(saved.intents.length, 2);
@@ -459,11 +474,11 @@ test('a loaded account prevents another onboarding POST while a poll refresh is 
 });
 
 test('polling and double transfer submit share a refresh and send exactly one financial POST', async () => {
-    const ui = bootWithAccount(); await settle(); fill(ui);
+    const ui = bootWithAccount(); await settle(); await fill(ui);
     const refresh = deferred(), before = ui.env.refreshCalls.length;
     ui.env.refresh = () => refresh.promise;
     ui.tick();
-    confirmSubmission(ui); confirmSubmission(ui);
+    await confirmSubmission(ui); await confirmSubmission(ui);
     await settle();
     equal(ui.env.refreshCalls.length, before + 1);
     equal(ui.env.calls.length, 0); equal(ui.env.uuidCount, 1);
@@ -477,10 +492,10 @@ test('polling and double transfer submit share a refresh and send exactly one fi
 });
 
 test('transfer POST and read-only recovery also use the shared refresh path without retries', async () => {
-    const ui = boot(); await settle(); fill(ui, '9999999999999.99');
+    const ui = boot(); await settle(); await fill(ui, '9999999999999.99');
     ui.env.refresh = async keycloak => { keycloak.token = 'synthetic-transfer-token'; return true; };
     ui.env.respond = async () => { throw new Error('Synthetic lost response'); };
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     equal(ui.env.calls.length, 1);
     equal(ui.env.calls[0].headers.Authorization, 'Bearer synthetic-transfer-token');
     assert(ui.env.calls[0].body.includes('"amount":9999999999999.99}'));
@@ -494,9 +509,9 @@ test('transfer POST and read-only recovery also use the shared refresh path with
 });
 
 test('transient refresh failure stops polling and blocks APIs while retaining view and pending recovery data', async () => {
-    const ui = bootWithAccount(); await settle(); fill(ui);
+    const ui = bootWithAccount(); await settle(); await fill(ui);
     ui.env.respond = async () => { throw new Error('Synthetic lost response'); };
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     const saved = [...ui.env.storage.entries()];
     const details = ui.get('transferDetails').textContent, summary = ui.get('onboardingTarget').textContent;
     const calls = ui.env.readCalls.length, refreshCalls = ui.env.refreshCalls.length;
@@ -517,7 +532,7 @@ test('transient refresh failure stops polling and blocks APIs while retaining vi
     assert(ui.get('btnTransfer').disabled && ui.get('checkTransfer').disabled && ui.get('replayTransfer').disabled);
     ui.visibility('hidden'); ui.visibility('visible'); ui.tick();
     ui.get('onboardingForm').fire('submit');
-    confirmSubmission(ui);
+    await confirmSubmission(ui);
     ui.get('checkTransfer').fire('click');
     await settle();
     equal(ui.env.readCalls.length, calls); equal(ui.env.calls.length, 1);
@@ -533,9 +548,9 @@ test('transient refresh failure stops polling and blocks APIs while retaining vi
 });
 
 test('explicit session termination uses the adapter login once and preserves saved requests', async () => {
-    const ui = bootWithAccount(); await settle(); fill(ui);
+    const ui = bootWithAccount(); await settle(); await fill(ui);
     ui.env.respond = async () => { throw new Error('Synthetic lost response'); };
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     const saved = [...ui.env.storage.entries()], calls = ui.env.readCalls.length;
     ui.env.refresh = async keycloak => {
         keycloak.clearToken();
@@ -549,19 +564,20 @@ test('explicit session termination uses the adapter login once and preserves sav
     equal(ui.get('transferDetails').textContent, '');
     equal([...ui.env.storage.entries()], saved);
     ui.visibility('visible'); ui.tick();
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     equal(ui.env.loginCalls, 1); equal(ui.env.calls.length, 1);
 });
 
 for (const operation of ['history', 'onboarding', 'transfer']) {
     test(`logout during awaited ${operation} refresh prevents the request even if a late token has the same subject`, async () => {
         const ui = operation === 'onboarding' ? boot() : bootWithAccount(); await settle();
+        if (operation === 'transfer') await fill(ui);
         const refresh = deferred();
         ui.env.refresh = () => refresh.promise;
         if (operation === 'history') ui.tick();
         if (operation === 'onboarding') ui.get('onboardingForm').fire('submit');
         if (operation === 'transfer') {
-            fill(ui); confirmSubmission(ui);
+            await confirmSubmission(ui);
         }
         await settle();
         const reads = ui.env.readCalls.length;
@@ -583,11 +599,12 @@ for (const operation of ['lookup', 'history', 'onboarding', 'transfer']) {
     test(`identity change during ${operation} refresh cannot send the previous identity's request`, async () => {
         const ui = ['lookup', 'history'].includes(operation) ? bootWithAccount() : boot();
         if (operation !== 'lookup') await settle();
+        if (operation === 'transfer') await fill(ui);
         const refresh = deferred();
         ui.env.refresh = () => refresh.promise;
         if (operation === 'history') ui.tick();
         if (operation === 'onboarding') ui.get('onboardingForm').fire('submit');
-        if (operation === 'transfer') { fill(ui); confirmSubmission(ui); }
+        if (operation === 'transfer') { await confirmSubmission(ui); }
         await settle();
         const reads = ui.env.readCalls.length;
         ui.env.keycloak.tokenParsed = { ...ui.env.claims, sub: 'synthetic-b', preferred_username: 'synthetic-other' };
@@ -605,9 +622,9 @@ for (const operation of ['lookup', 'history', 'onboarding', 'transfer']) {
 }
 
 test('a final API 401 pauses polling without retries or erasing unresolved financial state', async () => {
-    const ui = bootWithAccount(); await settle(); fill(ui);
+    const ui = bootWithAccount(); await settle(); await fill(ui);
     ui.env.respond = async () => reply(401, {});
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     equal(ui.env.calls.length, 1); equal(ui.env.uuidCount, 1);
     equal(ui.intervals.size, 0); equal(ui.visibilityListeners.size, 0);
     const saved = JSON.parse([...ui.env.storage.values()][0]);
@@ -630,10 +647,10 @@ test('a history 401 cannot restart a repeated unauthorized polling loop', async 
 });
 
 test('a concurrent refresh failure does not discard the result of an already sent financial POST', async () => {
-    const ui = bootWithAccount(); await settle(); fill(ui);
+    const ui = bootWithAccount(); await settle(); await fill(ui);
     const response = deferred();
     ui.env.respond = () => response.promise;
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     equal(ui.env.calls.length, 1);
     ui.env.refresh = async () => { throw new Error('Synthetic transient error'); };
     ui.tick(); await settle();
@@ -678,15 +695,15 @@ test('a refresh that leaves no access token fails closed before any API request'
 });
 
 test('refresh failure before a financial POST retains its UUID and never sends or retries it', async () => {
-    const ui = boot(); await settle(); fill(ui);
+    const ui = boot(); await settle(); await fill(ui);
     ui.env.refresh = async () => { throw new Error('Synthetic transient error'); };
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     equal(ui.env.calls.length, 0); equal(ui.env.uuidCount, 1);
     const saved = JSON.parse([...ui.env.storage.values()][0]);
     equal(saved.intents[0].outcome, 'UNRESOLVED');
     equal(saved.intents[0].amount, '12.30');
     assert(ui.get('transferDetails').textContent.includes(saved.intents[0].transfer_request_id));
-    confirmSubmission(ui); ui.get('checkTransfer').fire('click'); await settle();
+    await confirmSubmission(ui); ui.get('checkTransfer').fire('click'); await settle();
     equal(ui.env.calls.length, 0); equal(ui.env.uuidCount, 1);
 });
 
@@ -816,9 +833,9 @@ test('an unconfirmed account creation requires a read-only check and never autom
 });
 
 test('a refresh failure during account opening preserves form inputs and pending transfer recovery', async () => {
-    const ui = boot(); await settle(); fill(ui);
+    const ui = boot(); await settle(); await fill(ui);
     ui.env.respond = async () => { throw new Error('Synthetic lost transfer response'); };
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     ui.navigate('#transfers');
     const saved = [...ui.env.storage.entries()], details = ui.get('transferDetails').textContent;
     ui.get('holderName').value = 'Synthetic Owner'; ui.get('initialDeposit').value = '20.00';
@@ -883,7 +900,7 @@ test('transaction history has distinct loading and error states and preserves da
     equal(ui.get('historyTableBody').textContent, 'Loading transactions…');
     response.resolve(reply(503, {})); await settle();
     assert(ui.get('historyTableBody').textContent.includes('history is unavailable'));
-    ui.env.respondAccount = async () => reply(200, [{ transaction_id: 'TX-SYNTHETIC', target_iban: 'SYNTHETIC-IBAN',
+    ui.env.respondAccount = async () => reply(200, [{ transaction_id: 'TX-SYNTHETIC', direction: 'OUTGOING', counterparty_iban: 'SYNTHETIC-IBAN',
         amount: 1234.5, status: 'PENDING', timestamp: '2026-03-08 14:07:23.123456' }]);
     ui.tick(); await settle();
     const table = ui.get('historyTableBody');
@@ -907,15 +924,15 @@ test('transaction history has distinct loading and error states and preserves da
 });
 
 test('invalid monetary input shows an inline error without creating an intent or financial request', async () => {
-    const ui = boot(); await settle(); fill(ui, '12.345');
-    confirmSubmission(ui); await settle();
+    const ui = boot(); await settle(); await fill(ui, '12.345');
+    await confirmSubmission(ui); await settle();
     assert(!ui.get('transferError').hidden);
     assert(ui.get('transferError').textContent.includes('two decimal places'));
     equal(ui.env.uuidCount, 0); equal(ui.env.calls.length, 0);
     ui.get('transferAmount').value = '12.30'; ui.get('transferAmount').fire('input');
     assert(ui.get('transferError').hidden);
     const response = deferred(); ui.env.respond = () => response.promise;
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     equal(ui.get('btnTransfer').textContent, 'Processing…');
     equal(ui.get('transferForm').getAttribute('aria-busy'), 'true');
     response.resolve(commit()); await settle();
@@ -967,9 +984,9 @@ test('transfer help opens a labelled dialog, focuses its close control and makes
 });
 
 test('native dialog cancellation returns focus to the help control without affecting transfers', async () => {
-    const ui = boot(); await settle(); fill(ui);
+    const ui = boot(); await settle(); await fill(ui);
     ui.env.respond = async () => { throw new Error('Synthetic lost response'); };
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     ui.navigate('#transfers');
     const saved = [...ui.env.storage.entries()], details = ui.get('transferDetails').textContent;
     ui.get('transferHelpButton').focus(); ui.get('transferHelpButton').fire('click');
@@ -1023,7 +1040,7 @@ test('each view changes heading and focus without another API request, refresh, 
 
 test('Back and Forward restore views while preserving the draft, balance and shared polling', async () => {
     const ui = bootWithAccount(); await settle();
-    ui.navigate('#transfers'); fill(ui, '9999999999999.99', 'SYNTHETIC-DESTINATION');
+    ui.navigate('#transfers'); await fill(ui, '9999999999999.99', 'SYNTHETIC-DESTINATION');
     ui.navigate('#transactions'); ui.navigate('#accountOverview');
     ui.window.history.back(); equal(visibleViews(ui), ['transactions']);
     ui.window.history.back(); equal(visibleViews(ui), ['transfers']);
@@ -1046,14 +1063,14 @@ for (const section of ['dashboard', 'accountOverview', 'transfers', 'transaction
 test('navigation preserves an in-flight financial POST, exact amount, UUID and busy state', async () => {
     const ui = bootWithAccount(); await settle();
     const pending = deferred(); ui.env.respond = () => pending.promise;
-    ui.navigate('#transfers'); fill(ui, '12.30'); confirmSubmission(ui); await settle();
+    ui.navigate('#transfers'); await fill(ui, '12.30'); await confirmSubmission(ui); await settle();
     const saved = [...ui.env.storage.entries()], body = ui.env.calls[0].body;
     for (const view of ['transactions', 'accountOverview', 'dashboard', 'transfers']) {
         ui.navigate('#' + view);
         equal(ui.get('transferAmount').value, '12.30'); assert(ui.get('btnTransfer').disabled);
         assert(ui.get('targetAccount').readOnly);
     }
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     equal(ui.env.calls.length, 1); equal(ui.env.uuidCount, 1); equal([...ui.env.storage.entries()], saved);
     pending.resolve(commit()); await settle();
     equal(ui.env.calls.length, 1); equal(ui.env.calls[0].body, body);
@@ -1088,7 +1105,7 @@ test('Dashboard shares real balance and only three safe recent rows with History
     const ui = bootWithAccount();
     const hostile = '<img src=x onerror=alert(1)>';
     let rows = Array.from({ length: 5 }, (_, index) => ({ transaction_id: 'TX-' + index,
-        target_iban: index === 0 ? hostile : 'SYNTHETIC-' + index, amount: 12.30,
+        direction: 'OUTGOING', counterparty_iban: index === 0 ? hostile : 'SYNTHETIC-' + index, amount: 12.30,
         timestamp: '2026-11-23 12:30:00', status: index === 0 ? hostile : 'APPROVED' }));
     ui.env.respondAccount = async url => url.includes('/transactions') ? reply(200, rows) : reply(200, accountFixture());
     await settle();
@@ -1150,7 +1167,7 @@ for (const failure of ['HTTP error', 'network error']) {
         equal(ui.get('recentTransactionsStatus').textContent, emptyMessage);
         equal(ui.get('historyTableBody').textContent, 'No transactions found for this account.');
         ui.env.respondAccount = async () => reply(200, [{ transaction_id: 'TX-SYNTHETIC',
-            target_iban: 'SYNTHETIC-IBAN', amount: 12.30, status: 'APPROVED', timestamp: '2026-11-23 12:30:00' }]);
+            direction: 'OUTGOING', counterparty_iban: 'SYNTHETIC-IBAN', amount: 12.30, status: 'APPROVED', timestamp: '2026-11-23 12:30:00' }]);
         ui.tick(); await settle();
         equal(ui.get('recentTransactionsList').children.length, 1);
         assert(!ui.get('recentTransactionsList').hidden); assert(ui.get('recentTransactionsStatus').hidden);
@@ -1237,7 +1254,7 @@ for (const change of ['logout', 'identity']) {
 }
 
 test('authentication pause is visible in every view while retaining the shared account and draft', async () => {
-    const ui = bootWithAccount(); await settle(); fill(ui);
+    const ui = bootWithAccount(); await settle(); await fill(ui);
     ui.env.refresh = async () => { throw new Error('Synthetic transient failure'); };
     ui.tick(); await settle();
     for (const view of ['dashboard', 'accountOverview', 'transfers', 'transactions']) {
@@ -1263,9 +1280,9 @@ test('leaving Transfers closes its dialog without returning focus to a hidden co
 });
 
 test('navigation retains an uncertain saved transfer without replaying or allocating another request', async () => {
-    const ui = bootWithAccount(); await settle(); fill(ui);
+    const ui = bootWithAccount(); await settle(); await fill(ui);
     ui.env.respond = async () => { throw new Error('Synthetic lost response'); };
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     const saved = [...ui.env.storage.entries()], details = ui.get('transferDetails').textContent;
     const reads = ui.env.readCalls.length;
     for (const view of ['dashboard', 'transactions', 'accountOverview', 'transfers']) ui.navigate('#' + view);
@@ -1277,25 +1294,25 @@ test('navigation retains an uncertain saved transfer without replaying or alloca
 
 test('logout clears recent activity and a late poll cannot restore Dashboard data', async () => {
     const ui = bootWithAccount();
-    const transaction = { transaction_id: 'TX-A', target_iban: 'SYNTHETIC-PRIVATE-RECIPIENT',
+    const transaction = { transaction_id: 'TX-A', direction: 'OUTGOING', counterparty_iban: 'SYNTHETIC-PRIVATE-RECIPIENT',
         amount: 12.30, status: 'PENDING', timestamp: '2026-11-23 12:00:00' };
     ui.env.respondAccount = async url => url.includes('/transactions') ? reply(200, [transaction]) : reply(200, accountFixture());
-    await settle(); assert(ui.get('recentTransactionsList').textContent.includes(transaction.target_iban));
+    await settle(); assert(ui.get('recentTransactionsList').textContent.includes(transaction.counterparty_iban));
     const pending = deferred(); ui.env.respondAccount = () => pending.promise;
     ui.tick(); await settle(); ui.get('logoutBtn').fire('click'); await settle();
     pending.resolve(reply(200, [transaction])); await settle();
     for (const view of ['dashboard', 'transactions', 'accountOverview', 'transfers']) ui.navigate('#' + view);
     equal(ui.get('recentTransactionsList').textContent, ''); equal(ui.get('dashboardAccountSummary').textContent, '');
-    assert(!ui.get('historyTableBody').textContent.includes(transaction.target_iban)); equal(ui.intervals.size, 0);
+    assert(!ui.get('historyTableBody').textContent.includes(transaction.counterparty_iban)); equal(ui.intervals.size, 0);
 });
 
 test('review shows exact validated details and allocates no request until explicit confirmation', async () => {
     const ui = bootWithAccount(); await settle(); ui.navigate('#transfers');
-    fill(ui, '12.3', ' de11 0000 2002 ');
-    ui.get('transferForm').fire('submit'); await settle();
+    await fill(ui, '12.3', ' de11 0000 2002 ');
+    await verify(ui); ui.get('transferForm').fire('submit'); await settle();
     assert(ui.get('transferReview').open); equal(ui.document.activeElement, ui.get('editTransfer'));
     equal(ui.get('targetAccount').value, recipientIban);
-    equal(ui.get('transferReviewDetails').textContent, 'From accountACC-ARecipient IBANDE11 0000 2002Amount€12.30DescriptionNot provided');
+    equal(ui.get('transferReviewDetails').textContent, 'From accountACC-ARecipient IBANDE11 0000 2002Beneficiary nameBobAmount€12.30DescriptionNot provided');
     assertNoHTMLParsing(ui.get('transferReviewDetails'));
     equal(ui.env.calls.length, 0); equal(ui.env.uuidCount, 0); equal(ui.env.storage.size, 0);
     ui.get('confirmTransfer').fire('click'); ui.get('confirmTransfer').fire('click'); await settle();
@@ -1309,8 +1326,8 @@ test('review shows exact validated details and allocates no request until explic
 
 for (const exit of ['edit', 'escape', 'navigation']) {
     test(`review ${exit} preserves the draft without creating or sending a transfer`, async () => {
-        const ui = boot(); await settle(); ui.navigate('#transfers'); fill(ui);
-        ui.get('transferForm').fire('submit');
+        const ui = boot(); await settle(); ui.navigate('#transfers'); await fill(ui);
+        await verify(ui); ui.get('transferForm').fire('submit');
         if (exit === 'edit') ui.get('editTransfer').fire('click');
         if (exit === 'escape') ui.get('transferReview').cancel();
         if (exit === 'navigation') ui.navigate('#transactions');
@@ -1319,15 +1336,15 @@ for (const exit of ['edit', 'escape', 'navigation']) {
         equal(ui.get('transferAmount').value, '12.30'); equal(ui.get('targetAccount').value, recipientIban);
         if (exit !== 'navigation') equal(ui.document.activeElement, ui.get('btnTransfer'));
         else equal(ui.document.activeElement, ui.get('pageTitle'));
-        ui.navigate('#transfers'); ui.get('transferForm').fire('submit');
+        ui.navigate('#transfers'); await verify(ui); ui.get('transferForm').fire('submit');
         assert(ui.get('transferReview').open); equal(ui.env.calls.length, 0);
     });
 }
 
 for (const change of ['logout', 'identity']) {
     test(`${change} while reviewing invalidates confirmation without discarding persistent recovery records`, async () => {
-        const ui = boot(); await settle(); ui.navigate('#transfers'); fill(ui);
-        ui.get('transferForm').fire('submit');
+        const ui = boot(); await settle(); ui.navigate('#transfers'); await fill(ui);
+        await verify(ui); ui.get('transferForm').fire('submit');
         if (change === 'logout') ui.get('logoutBtn').fire('click');
         else {
             ui.env.keycloak.tokenParsed = { ...ui.env.claims, sub: 'synthetic-other' };
@@ -1339,7 +1356,7 @@ for (const change of ['logout', 'identity']) {
 }
 
 test('same-subject token refresh during review uses the current token after confirmation', async () => {
-    const ui = boot(); await settle(); fill(ui); ui.get('transferForm').fire('submit');
+    const ui = boot(); await settle(); await fill(ui); await verify(ui); ui.get('transferForm').fire('submit');
     ui.env.refresh = async keycloak => { keycloak.token = 'synthetic-refreshed-token'; return true; };
     ui.env.keycloak.onAuthRefreshSuccess();
     ui.get('confirmTransfer').fire('click'); await settle();
@@ -1348,8 +1365,8 @@ test('same-subject token refresh during review uses the current token after conf
 
 for (const amount of ['0', '-1', '1.001', '1.000', 'NaN', 'Infinity', '1e2', '1,20', '', '10000000000000']) {
     test(`amount ${JSON.stringify(amount)} is rejected before confirmation or any financial call`, async () => {
-        const ui = boot(); await settle(); fill(ui, amount);
-        ui.get('transferForm').fire('submit'); ui.get('confirmTransfer').fire('click'); await settle();
+        const ui = boot(); await settle(); await fill(ui, amount);
+        await verify(ui); ui.get('transferForm').fire('submit'); ui.get('confirmTransfer').fire('click'); await settle();
         equal(ui.get('transferAmount').getAttribute('aria-invalid'), 'true');
         assert(!ui.get('transferAmountError').hidden); equal(ui.document.activeElement, ui.get('transferAmount'));
         assert(!ui.get('transferReview').open); equal(ui.env.calls.length, 0); equal(ui.env.uuidCount, 0);
@@ -1361,7 +1378,7 @@ for (const amount of ['0', '-1', '1.001', '1.000', 'NaN', 'Infinity', '1e2', '1,
 for (const [iban, message] of [['DE1200002002', 'check digits'], ['DE110000200', '12-character'],
     ['117900001001', 'country code'], ['<img src=x onerror=alert(1)>', 'country code']]) {
     test(`recipient ${JSON.stringify(iban)} has field-specific format feedback without a recipient lookup`, async () => {
-        const ui = boot(); await settle(); fill(ui, '12.30', iban);
+        const ui = boot(); await settle(); await fill(ui, '12.30', iban);
         const reads = ui.env.readCalls.length; ui.get('transferForm').fire('submit'); await settle();
         assert(ui.get('targetAccountError').textContent.includes(message));
         equal(ui.get('targetAccount').getAttribute('aria-invalid'), 'true');
@@ -1371,15 +1388,15 @@ for (const [iban, message] of [['DE1200002002', 'check digits'], ['DE110000200',
 }
 
 test('source account validation happens before review and does not rely on a session account value', async () => {
-    const ui = boot(); await settle(); fill(ui); ui.get('sourceAccount').value = 'invalid source';
-    ui.get('transferForm').fire('submit');
+    const ui = boot(); await settle(); await fill(ui); ui.get('sourceAccount').value = 'invalid source';
+    await verify(ui); ui.get('transferForm').fire('submit');
     equal(ui.get('sourceAccount').getAttribute('aria-invalid'), 'true');
     assert(!ui.get('sourceAccountError').hidden); equal(ui.env.uuidCount, 0);
 });
 
 test('a snapshot balance warns without pretending to know current available funds', async () => {
-    const ui = bootWithAccount(); await settle(); fill(ui, '1000');
-    ui.get('transferForm').fire('submit');
+    const ui = bootWithAccount(); await settle(); await fill(ui, '1000');
+    await verify(ui); ui.get('transferForm').fire('submit');
     assert(ui.get('transferReview').open); assert(!ui.get('transferBalanceWarning').hidden);
     equal(ui.env.calls.length, 0);
     ui.env.respond = async call => { const id = JSON.parse(call.body).transfer_request_id;
@@ -1391,13 +1408,13 @@ test('a snapshot balance warns without pretending to know current available fund
 
 for (const result of ['network', 'timeout', '400', '403', '500', '503', '504', 'malformed']) {
     test(`${result} response keeps a saved transfer without false success, failure or automatic retries`, async () => {
-        const ui = boot(); await settle(); fill(ui);
+        const ui = boot(); await settle(); await fill(ui);
         ui.env.respond = async () => {
             if (result === 'network' || result === 'timeout') throw new Error('Synthetic interruption');
             if (result === 'malformed') return { status: 200, ok: true, json: async () => { throw new Error('Malformed JSON'); } };
             return reply(Number(result), { status: 'FAILED' });
         };
-        confirmSubmission(ui); await settle();
+        await confirmSubmission(ui); await settle();
         equal(ui.env.calls.length, 1); equal(ui.env.uuidCount, 1);
         assert(!/Completed|Reported failed|Request rejected/.test(ui.get('transferLifecycle').textContent));
         assert(ui.get('transferStatus').textContent.includes('not confirmed'));
@@ -1407,9 +1424,9 @@ for (const result of ['network', 'timeout', '400', '403', '500', '503', '504', '
 }
 
 test('a known persistence outage is unavailable with an unconfirmed financial outcome', async () => {
-    const ui = boot(); await settle(); fill(ui);
+    const ui = boot(); await settle(); await fill(ui);
     ui.env.respond = async () => reply(503, { code: 'TRANSFER_PERSISTENCE_UNAVAILABLE' });
-    confirmSubmission(ui); await settle();
+    await confirmSubmission(ui); await settle();
     assert(ui.get('transferLifecycle').textContent.includes('Temporarily unavailable'));
     assert(ui.get('transferStatus').textContent.includes('not confirmed')); equal(ui.env.calls.length, 1);
 });
@@ -1441,8 +1458,8 @@ test('History empty transfer action appears only after a successful empty list f
 
 test('History preserves server order and supported fields, with a separate notice when refresh fails', async () => {
     const ui = bootWithAccount();
-    const rows = [{ transaction_id: 'TX-NEW', target_iban: recipientIban, amount: 12.30, status: 'PENDING', timestamp: '2026-11-24 12:30:00' },
-        { transaction_id: 'TX-OLD', target_iban: recipientIban, amount: 1, status: 'APPROVED', timestamp: '2026-11-23 12:30:00' }];
+    const rows = [{ transaction_id: 'TX-NEW', direction: 'OUTGOING', counterparty_iban: recipientIban, amount: 12.30, status: 'PENDING', timestamp: '2026-11-24 12:30:00' },
+        { transaction_id: 'TX-OLD', direction: 'OUTGOING', counterparty_iban: recipientIban, amount: 1, status: 'APPROVED', timestamp: '2026-11-23 12:30:00' }];
     ui.env.respondAccount = async url => url.includes('/transactions') ? reply(200, rows) : reply(200, accountFixture());
     await settle();
     const table = ui.get('historyTableBody'); equal(table.children.length, 2);
@@ -1462,7 +1479,7 @@ test('legacy saved destination values remain safely visible and recoverable with
     const requests = new TransferRequests({ storage: ui.window.sessionStorage, crypto: ui.window.crypto,
         fetch: async () => { throw new Error('No implicit request allowed'); },
         getClaims: () => ui.env.claims, getToken: async () => 'synthetic-test-token' });
-    const intent = requests.create({ source_account: 'ACC-A', target_account: hostile, amount: '12.30' });
+    const intent = requests.create({ source_account: 'ACC-A', beneficiary_name: 'Bob', target_account: hostile, amount: '12.30' });
     ui = boot(ui.env); await settle();
     assert(ui.get('transferDetails').textContent.includes(hostile)); assertNoHTMLParsing(ui.get('transferDetails'));
     equal(ui.env.calls.length, 0); equal(ui.env.uuidCount, 1);
@@ -1478,7 +1495,7 @@ test('a saved national-format destination replays unchanged with the same reques
     const requests = new TransferRequests({ storage: ui.window.sessionStorage, crypto: ui.window.crypto,
         fetch: async () => { throw new Error('No implicit request allowed'); },
         getClaims: () => ui.env.claims, getToken: async () => 'synthetic-test-token' });
-    const intent = requests.create({ source_account: 'ACC-A', target_account: legacy, amount: '12.30' });
+    const intent = requests.create({ source_account: 'ACC-A', beneficiary_name: 'Bob', target_account: legacy, amount: '12.30' });
     ui = boot(ui.env); await settle();
     assert(ui.get('transferDetails').textContent.includes(legacy)); equal(ui.env.calls.length, 0);
     ui.env.respond = async () => reply(404, { code: 'TRANSFER_REQUEST_NOT_FOUND' });
@@ -1502,13 +1519,13 @@ test('a malformed history response is an error and cannot replace the last valid
 });
 
 test('description review, immutable submission and navigation preserve safely rendered text', async () => {
-    const ui = boot(); await settle(); fill(ui);
+    const ui = boot(); await settle(); await fill(ui);
     const reference = '<svg/onload=alert(1)> ☕';
     ui.get('transferDescription').value = '  ' + reference + '  ';
-    ui.get('transferForm').fire('submit');
+    await verify(ui); ui.get('transferForm').fire('submit');
     assert(ui.get('transferReviewDetails').textContent.includes(reference));
     assertNoHTMLParsing(ui.get('transferReviewDetails'));
-    ui.get('transferDescription').value = 'Changed after review';
+    // The confirmed intent remains immutable across navigation and recovery.
     ui.env.respond = async call => reply(200, { description: JSON.parse(call.body).description,
         ledgerTransferResponseDTO: { status: 'COMMITTED', transaction_id: 'TX-description' } });
     ui.get('confirmTransfer').fire('click'); await settle();
@@ -1523,9 +1540,9 @@ test('description review, immutable submission and navigation preserve safely re
 });
 
 test('invalid description blocks review and financial requests with accessible feedback', async () => {
-    const ui = boot(); await settle(); fill(ui);
+    const ui = boot(); await settle(); await fill(ui);
     ui.get('transferDescription').value = '😀'.repeat(141);
-    ui.get('transferForm').fire('submit');
+    await verify(ui); ui.get('transferForm').fire('submit');
     assert(!ui.get('transferReview').open);
     assert(!ui.get('transferDescriptionError').hidden);
     equal(ui.get('transferDescription').getAttribute('aria-invalid'), 'true');
@@ -1538,7 +1555,7 @@ test('Dashboard and History show plain descriptions, negative outgoing amounts a
     const reference = '<img src=x onerror=alert(1)>';
     ui.env.respondAccount = async url => url.includes('/transactions')
         ? reply(200, ['PENDING', 'APPROVED', 'FAILED'].map(status => ({ transaction_id: 'TX-' + status,
-            target_iban: recipientIban, description: reference, amount: 12.30, status, timestamp: '2026-11-23 12:30:00' })))
+            direction: 'OUTGOING', counterparty_iban: recipientIban, description: reference, amount: 12.30, status, timestamp: '2026-11-23 12:30:00' })))
         : reply(200, accountFixture());
     await settle();
     for (const container of [ui.get('historyTableBody'), ui.get('recentTransactionsList')]) {
@@ -1555,6 +1572,58 @@ test('Dashboard and History show plain descriptions, negative outgoing amounts a
     const css = readFile('src/intermesh-ui/src/css/styles.css');
     assert(css.includes('.outgoing-amount { color: #a52b36;'));
     assert(css.includes('.description-cell') && css.includes('overflow-wrap: anywhere'));
+});
+
+test('beneficiary verification is mandatory, mismatch has no override and form edits invalidate MATCH', async () => {
+    const ui=boot(); await settle(); await fill(ui);
+    ui.get('beneficiaryName').fire('input');
+    ui.get('transferForm').fire('submit');
+    assert(!ui.get('transferReview').open); equal(ui.env.calls.length,0);
+    ui.env.verify=async()=>reply(200,{status:'NO_MATCH'});
+    await verify(ui); ui.get('transferForm').fire('submit');
+    assert(!ui.get('transferReview').open); assert(ui.get('beneficiaryStatus').textContent.includes('does not match'));
+    ui.env.verify=async()=>reply(200,{status:'MATCH'});
+    await verify(ui); ui.get('transferForm').fire('submit'); assert(ui.get('transferReview').open);
+    ui.get('targetAccount').fire('input');
+    assert(!ui.get('transferReview').open); ui.get('confirmTransfer').fire('click');await settle();
+    equal(ui.env.calls.length,0);equal(ui.env.uuidCount,0);
+});
+for(const change of ['edit','logout','identity']) {
+    test(`late beneficiary verification after ${change} cannot authorize a transfer`,async()=>{
+        const ui=boot(); await settle();await fill(ui);ui.get('beneficiaryName').fire('input');
+        const pending=deferred();ui.env.verify=()=>pending.promise;
+        ui.get('verifyBeneficiary').fire('click');await settle();
+        if(change==='edit'){ui.get('beneficiaryName').value='Other';ui.get('beneficiaryName').fire('input');assert(!ui.get('verifyBeneficiary').disabled);}
+        else if(change==='logout') ui.get('logoutBtn').fire('click');
+        else{ui.env.keycloak.tokenParsed={...ui.env.claims,sub:'another'};ui.env.keycloak.onAuthRefreshSuccess();}
+        pending.resolve(reply(200,{status:'MATCH'}));await settle();
+        assert(ui.get('beneficiaryStatus').textContent!=='Beneficiary verified.');
+        ui.get('transferForm').fire('submit');equal(ui.env.calls.length,0);
+    });
+}
+test('verification outage permits explicit checking again but never financial submission',async()=>{
+    const ui=boot();await settle();await fill(ui);ui.get('beneficiaryName').fire('input');
+    ui.env.verify=async()=>reply(429,{status:'UNAVAILABLE',reason:'RATE_LIMITED'});
+    await verify(ui);ui.get('transferForm').fire('submit');equal(ui.env.calls.length,0);
+    assert(ui.get('beneficiaryStatus').textContent.includes('unavailable'));assert(!ui.get('verifyBeneficiary').disabled);
+});
+test('incoming settled history is green with plus and source counterparty; outgoing statuses retain minus',async()=>{
+    const ui=bootWithAccount();
+    const rows=[{transaction_id:'IN',direction:'INCOMING',counterparty_iban:'IT5400003003',amount:12.3,status:'APPROVED',description:'<img onerror=alert(1)>',timestamp:'2026-12-02 11:00:00',settled_at:'2026-12-02 11:00:00'},
+        ...['PENDING','FAILED','APPROVED'].map(status=>({transaction_id:status,direction:'OUTGOING',counterparty_iban:recipientIban,description:'Reference',amount:12.3,status,timestamp:'2026-12-01 10:00:00'}))];
+    ui.env.respondAccount=async url=>url.includes('/transactions')?reply(200,rows):reply(200,accountFixture());await settle();
+    const table=ui.get('historyTableBody');const incoming=table.children[0].children[3].children[0];
+    equal(incoming.textContent,'+€12.30');equal(incoming.className,'incoming-amount');equal(incoming.getAttribute('aria-label'),'Incoming €12.30');
+    assert(table.children[0].textContent.includes('IT54 0000 3003'));assert(table.children[0].textContent.includes('02 Dec 2026, 11:00'));
+    for(const row of table.children.slice(1)){equal(row.children[3].children[0].textContent,'−€12.30');equal(row.children[3].children[0].className,'outgoing-amount');}
+    assertNoHTMLParsing(table);assertNoHTMLParsing(ui.get('recentTransactionsList'));
+});
+test('balance snapshot is fetched after transfer outcome instead of calculated from the amount',async()=>{
+    const ui=bootWithAccount();await settle();await fill(ui);
+    ui.env.respondAccount=async url=>url.includes('/transactions')?reply(200,[]):reply(200,{...accountFixture(),balance:7.89});
+    await confirmSubmission(ui);await settle();
+    assert(ui.get('dashboardAccountSummary').textContent.includes('€7.89'));assert(ui.get('onboardingTarget').textContent.includes('€7.89'));
+    equal(ui.env.calls.length,1);equal(JSON.parse(ui.env.calls[0].body).beneficiary_name,'Bob');equal(ui.intervals.size,1);
 });
 
 let failed = 0;

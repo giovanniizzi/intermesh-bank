@@ -131,6 +131,13 @@
                         <small id="targetAccountError" class="form-error" hidden></small>
                     </div>
                     <div class="form-group">
+                        <label for="beneficiaryName">Beneficiary name</label>
+                        <input type="text" id="beneficiaryName" autocomplete="off" aria-describedby="beneficiaryNameError beneficiaryStatus" required>
+                        <small id="beneficiaryNameError" class="form-error" hidden></small>
+                        <button id="verifyBeneficiary" type="button" class="btn btn-secondary">Verify beneficiary</button>
+                        <small id="beneficiaryStatus" role="status" aria-live="polite">Verify the recipient before reviewing your transfer.</small>
+                    </div>
+                    <div class="form-group">
                         <label for="transferAmount">Amount (€)</label>
                         <input type="text" id="transferAmount" inputmode="decimal" placeholder="0.00" maxlength="256" aria-describedby="transferAmountHelp transferAmountError" required>
                         <small id="transferAmountHelp">Enter a positive amount with up to two decimal places.</small>
@@ -173,7 +180,7 @@
                         <thead>
                             <tr>
                                 <th scope="col">Transaction</th>
-                                <th scope="col">Recipient IBAN</th>
+                                <th scope="col">Counterparty IBAN</th>
                                 <th scope="col">Description</th>
                                 <th scope="col" class="amount-cell">Amount</th>
                                 <th scope="col">Status</th>

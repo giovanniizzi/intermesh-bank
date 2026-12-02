@@ -12,7 +12,11 @@ CREATE TABLE intermesh_accounts (
     iban VARCHAR(34) NOT NULL UNIQUE,
     holder_name VARCHAR(100) NOT NULL,
     balance NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
-    frozen_balance NUMERIC(15, 2) NOT NULL DEFAULT 0.00
+    frozen_balance NUMERIC(15, 2) NOT NULL DEFAULT 0.00,
+    CONSTRAINT ck_intermesh_balances CHECK (
+        balance >= 0 AND frozen_balance >= 0
+        AND balance + frozen_balance <= 9999999999999.99
+    )
 );
 
 INSERT INTO intermesh_accounts (account_id, user_id, iban, holder_name, balance, frozen_balance) 

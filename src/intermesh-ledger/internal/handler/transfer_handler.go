@@ -32,6 +32,7 @@ func (h *TransferHandler) RegisterRoutes(mux *http.ServeMux) {
 }
 
 type transferResponse struct {
+	BeneficiaryName          string                    `json:"beneficiary_name"`
 	Description              string                    `json:"description"`
 	Status                   string                    `json:"status"`
 	RequestID                dto.TransferRequestID     `json:"transfer_request_id"`
@@ -56,7 +57,7 @@ func transferError(w http.ResponseWriter, status int, code, message string) {
 }
 
 func writeTransferResult(w http.ResponseWriter, status int, kind string, result dto.TransferAdmissionResult) {
-	body := transferResponse{Description: result.Description, Status: kind, RequestID: result.RequestID, AdmissionStatus: result.Decision,
+	body := transferResponse{BeneficiaryName: result.BeneficiaryName, Description: result.Description, Status: kind, RequestID: result.RequestID, AdmissionStatus: result.Decision,
 		RejectionCode: result.RejectionCode, NewTransactionCreated: result.NewTransactionCreated,
 		DuplicatePendingApproved: result.DuplicatePendingApproved, MatchingPendingCount: result.MatchingPendingCount}
 	if result.TransactionID != "" {
@@ -102,7 +103,7 @@ func (h *TransferHandler) HandleAdmission(w http.ResponseWriter, r *http.Request
 	var rejected *repository.AdmissionRejectedError
 	if errors.As(err, &rejected) {
 		status := http.StatusConflict
-		if rejected.Code == dto.InsufficientFunds {
+		if rejected.Code == dto.InsufficientFunds || rejected.Code == dto.DestinationUnavailable || rejected.Code == dto.BeneficiaryNoMatch || rejected.Code == dto.SelfTransferNotAllowed {
 			status = http.StatusUnprocessableEntity
 		}
 		writeTransferResult(w, status, "REJECTED", result)
@@ -140,6 +141,8 @@ func (h *TransferHandler) HandleRecovery(w http.ResponseWriter, r *http.Request)
 
 func writeTransferFailure(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, repository.ErrVerificationLimited):
+		transferError(w, 429, "VERIFICATION_RATE_LIMITED", "Verification temporarily limited; try again later")
 	case errors.Is(err, repository.ErrTransferCommitUnknown):
 		transferError(w, http.StatusServiceUnavailable, "COMMIT_OUTCOME_UNKNOWN",
 			"Admission outcome is unknown; recover using the original transfer_request_id")
@@ -157,6 +160,10 @@ func writeTransferFailure(w http.ResponseWriter, err error) {
 }
 
 func decodeTransferIntent(w http.ResponseWriter, r *http.Request) (dto.TransferIntent, error) {
+	return decodeIntent(w, r, false)
+}
+
+func decodeIntent(w http.ResponseWriter, r *http.Request, verification bool) (dto.TransferIntent, error) {
 	var intent dto.TransferIntent
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil {
@@ -180,8 +187,11 @@ func decodeTransferIntent(w http.ResponseWriter, r *http.Request) (dto.TransferI
 		if !ok {
 			return intent, errors.New("invalid field name")
 		}
+		if verification && name != "account_id" && name != "target_account" && name != "beneficiary_name" {
+			return intent, errors.New("unknown verification field")
+		}
 		switch name {
-		case "transfer_request_id", "account_id", "target_account", "amount", "allowDuplicatePendingTransfer", "description":
+		case "transfer_request_id", "account_id", "target_account", "amount", "allowDuplicatePendingTransfer", "description", "beneficiary_name":
 		default:
 			return intent, errors.New("unknown field")
 		}
@@ -201,20 +211,38 @@ func decodeTransferIntent(w http.ResponseWriter, r *http.Request) (dto.TransferI
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return intent, errors.New("incomplete or trailing JSON")
 	}
-	for _, field := range []struct {
+	fieldsToDecode := []struct {
 		name   string
 		target any
 	}{
-		{"transfer_request_id", &intent.RequestID}, {"account_id", &intent.SourceAccountID},
-		{"target_account", &intent.Destination}, {"amount", &intent.Amount},
-		{"allowDuplicatePendingTransfer", &intent.AllowDuplicatePendingTransfer},
-	} {
+		{"account_id", &intent.SourceAccountID}, {"target_account", &intent.Destination},
+	}
+	if !verification {
+		fieldsToDecode = append(fieldsToDecode,
+			struct {
+				name   string
+				target any
+			}{"transfer_request_id", &intent.RequestID},
+			struct {
+				name   string
+				target any
+			}{"amount", &intent.Amount},
+			struct {
+				name   string
+				target any
+			}{"allowDuplicatePendingTransfer", &intent.AllowDuplicatePendingTransfer})
+	}
+	for _, field := range fieldsToDecode {
 		if bytes.Equal(bytes.TrimSpace(fields[field.name]), []byte("null")) {
 			return intent, errors.New("null field")
 		}
 		if err := json.Unmarshal(fields[field.name], field.target); err != nil {
 			return intent, err
 		}
+	}
+	intent.BeneficiaryName, err = dto.DecodeBeneficiary(fields["beneficiary_name"])
+	if err != nil {
+		return intent, err
 	}
 	if raw, exists := fields["description"]; exists {
 		intent.Description, err = dto.DecodeDescription(raw)

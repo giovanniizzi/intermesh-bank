@@ -487,7 +487,7 @@ remediation or suspend unrelated Policies to sustain an outage.
 6. If routing fails, restore the original desired state before diagnosis. Restoring
    replicas/configuration is not a financial rollback. Resolve transfer requests
    by their recorded status; do not assume compensation acknowledgments prove
-   balance restoration or that recipient settlement is implemented.
+   balance restoration. Verify persisted settlement state and both account balances.
 
 ## Release evidence
 

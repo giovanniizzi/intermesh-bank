@@ -6,7 +6,10 @@ export const REJECTION_MESSAGES = Object.freeze({
     DUPLICATE_EXCEPTION_USED: 'Duplicate approval has already been used for these pending transfers, even if the approved duplicate has finished.',
     ACTIVE_CYCLE_BLOCKED: 'Another identical transfer is still pending. Check its status before starting another.',
     ACTIVE_CYCLE_CONFLICT: 'This request conflicts with another pending transfer. Check its status before trying again.',
-    INSUFFICIENT_FUNDS: 'The transfer was rejected because available funds were insufficient.'
+    INSUFFICIENT_FUNDS: 'The transfer was rejected because available funds were insufficient.',
+    DESTINATION_UNAVAILABLE: 'The recipient account is unavailable.',
+    BENEFICIARY_NO_MATCH: 'The beneficiary name does not match.',
+    SELF_TRANSFER_NOT_ALLOWED: 'Choose a different recipient account.'
 });
 const ERROR_MESSAGES = Object.freeze({
     REQUEST_INTENT_CONFLICT: 'This transfer reference is associated with different details. Keep the original request and check its status.',
@@ -14,6 +17,13 @@ const ERROR_MESSAGES = Object.freeze({
     COMMIT_OUTCOME_UNKNOWN: 'The transfer outcome is unknown. Check the status of this saved request.',
     TRANSFER_PERSISTENCE_UNAVAILABLE: 'The transfer service is unavailable. The financial outcome is not confirmed.'
 });
+
+export function normalizeBeneficiary(value) {
+    if (typeof value !== 'string' || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) throw new Error('Enter a single-line beneficiary name.');
+    const normalized = normalizeDescription(value.replace(/\p{White_Space}+/gu, ' '));
+    if (!normalized || [...normalized].length > 100) throw new Error('Enter a beneficiary name of up to 100 characters.');
+    return normalized;
+}
 
 export function userScope(claims) {
     if (!claims || !['iss', 'sub'].every(key => typeof claims[key] === 'string' && claims[key].trim())) {
@@ -77,6 +87,7 @@ export function transferBody(intent) {
         transfer_request_id: intent.transfer_request_id,
         source_account: intent.source_account,
         target_account: intent.target_account,
+        beneficiary_name: intent.beneficiary_name,
         description: intent.description,
         allowDuplicatePendingTransfer: intent.allowDuplicatePendingTransfer
     });
@@ -85,12 +96,16 @@ export function transferBody(intent) {
 
 function resultFor(status, body, intent, recovery) {
     const unknown = { notice: 'UNCONFIRMED' };
+    if (!recovery && status === 422 && body?.status === 'SETTLEMENT_REJECTED'
+            && body.transaction_state === 'FAILED' && validTransactionId(body.transaction_id)) {
+        return { outcome: 'FAILED', notice: '', transaction_id: body.transaction_id };
+    }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return unknown;
     if (!recovery && status === 200 && body.description === intent.description && body.ledgerTransferResponseDTO?.status === 'COMMITTED'
             && validTransactionId(body.ledgerTransferResponseDTO.transaction_id)) {
         return { outcome: 'APPROVED', notice: '', transaction_id: body.ledgerTransferResponseDTO.transaction_id };
     }
-    if (body.description === intent.description && body.transfer_request_id?.toLowerCase?.() === intent.transfer_request_id.toLowerCase()
+    if (body.beneficiary_name === intent.beneficiary_name && body.description === intent.description && body.transfer_request_id?.toLowerCase?.() === intent.transfer_request_id.toLowerCase()
             && typeof body.new_transaction_created === 'boolean'
             && typeof body.duplicate_pending_approved === 'boolean'
             && Number.isSafeInteger(body.matching_pending_count) && body.matching_pending_count >= 0) {
@@ -104,7 +119,7 @@ function resultFor(status, body, intent, recovery) {
             return { outcome: body.transaction_state, notice: '', transaction_id: body.transaction_id };
         }
         const rejectionStatus = recovery ? envelope
-            : body.status === 'REJECTED' && status === (body.rejection_code === 'INSUFFICIENT_FUNDS' ? 422 : 409);
+            : body.status === 'REJECTED' && status === (['INSUFFICIENT_FUNDS','DESTINATION_UNAVAILABLE','BENEFICIARY_NO_MATCH','SELF_TRANSFER_NOT_ALLOWED'].includes(body.rejection_code) ? 422 : 409);
         if (body.admission_status === 'REJECTED' && rejectionStatus && !body.new_transaction_created
                 && !body.duplicate_pending_approved && body.transaction_id === null && body.transaction_state === null
                 && Object.hasOwn(REJECTION_MESSAGES, body.rejection_code)) {
@@ -170,13 +185,14 @@ export class TransferRequests {
 
     validSavedIntent(intent) {
         try {
-            const fields = ['transfer_request_id', 'source_account', 'target_account', 'amount', 'description',
+            const fields = ['transfer_request_id', 'source_account', 'target_account', 'amount', 'description', 'beneficiary_name',
                 'allowDuplicatePendingTransfer', 'outcome', 'notice', 'transaction_id', 'rejection_code',
                 'created_at', 'confirmation_request_id'];
             return intent && Object.keys(intent).every(key => fields.includes(key)) && UUID.test(intent.transfer_request_id)
                 && accountText(intent.source_account, 50, true) && accountText(intent.target_account, 34)
                 && typeof intent.allowDuplicatePendingTransfer === 'boolean' && exactAmount(intent.amount) === intent.amount
                 && typeof intent.description === 'string' && normalizeDescription(intent.description) === intent.description
+                && normalizeBeneficiary(intent.beneficiary_name) === intent.beneficiary_name
                 && OUTCOMES.has(intent.outcome) && typeof intent.notice === 'string'
                 && (intent.transaction_id === null || validTransactionId(intent.transaction_id))
                 && (intent.rejection_code === null || Object.hasOwn(REJECTION_MESSAGES, intent.rejection_code))
@@ -230,11 +246,12 @@ export class TransferRequests {
                 || typeof approval !== 'boolean') throw new Error('Enter a valid source account and destination.');
         const amount = exactAmount(values.amount);
         const description = normalizeDescription(values.description);
+        const beneficiary_name = normalizeBeneficiary(values.beneficiary_name);
         if (typeof this.crypto?.randomUUID !== 'function') throw new Error('Creating a secure transfer reference requires a supported browser and HTTPS.');
         const id = this.crypto.randomUUID();
         if (!UUID.test(id) || this.data.intents.some(intent => intent.transfer_request_id === id)) throw new Error('Could not create a unique transfer reference.');
         return { transfer_request_id: id, source_account: values.source_account,
-            target_account: values.target_account, amount, description, allowDuplicatePendingTransfer: approval,
+            target_account: values.target_account, amount, description, beneficiary_name, allowDuplicatePendingTransfer: approval,
             outcome: 'UNRESOLVED', notice: '', transaction_id: null, rejection_code: null,
             created_at: new Date().toISOString(), confirmation_request_id: null };
     }

@@ -30,11 +30,11 @@ func (r *AccountRepository) GetTransferRequest(ctx context.Context, identity dto
 	intent := dto.TransferIntent{RequestID: id}
 	var issuer, subject, owner, amount string
 	err = tx.QueryRowContext(ctx, `SELECT r.issuer,r.subject,a.user_id,
-		r.source_account_id,r.target_iban,r.amount::text,r.allow_duplicate_pending_transfer,r.description
+		r.source_account_id,r.target_iban,r.amount::text,r.allow_duplicate_pending_transfer,r.description,r.beneficiary_name
 		FROM intermesh_transfer_requests AS r
 		JOIN intermesh_accounts AS a ON a.account_id = r.source_account_id
 		WHERE r.transfer_request_id = $1`, string(id)).Scan(&issuer, &subject, &owner,
-		&intent.SourceAccountID, &intent.Destination, &amount, &intent.AllowDuplicatePendingTransfer, &intent.Description)
+		&intent.SourceAccountID, &intent.Destination, &amount, &intent.AllowDuplicatePendingTransfer, &intent.Description, &intent.BeneficiaryName)
 	if errors.Is(err, sql.ErrNoRows) {
 		return empty, ErrTransferRequestNotFound
 	}

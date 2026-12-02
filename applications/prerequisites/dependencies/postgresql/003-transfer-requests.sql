@@ -9,6 +9,7 @@ CREATE TABLE intermesh_transfer_requests (
     target_iban VARCHAR(34) NOT NULL CHECK (target_iban ~ '[^[:space:]]'),
     amount NUMERIC(15,2) NOT NULL
         CHECK (amount > 0 AND amount <= 9999999999999.99),
+    beneficiary_name TEXT NOT NULL CHECK (char_length(beneficiary_name) BETWEEN 1 AND 100),
     description TEXT NOT NULL DEFAULT '' CHECK (char_length(description) <= 140),
     allow_duplicate_pending_transfer BOOLEAN NOT NULL,
     admission_status VARCHAR(8) NOT NULL,
@@ -30,14 +31,17 @@ CREATE TABLE intermesh_transfer_requests (
                 'DUPLICATE_EXCEPTION_USED',
                 'ACTIVE_CYCLE_BLOCKED',
                 'ACTIVE_CYCLE_CONFLICT',
-                'INSUFFICIENT_FUNDS'
+                'INSUFFICIENT_FUNDS',
+                'DESTINATION_UNAVAILABLE',
+                'BENEFICIARY_NO_MATCH',
+                'SELF_TRANSFER_NOT_ALLOWED'
             )
         )
     )
 );
 
 ALTER TABLE intermesh_transactions
-    ADD COLUMN transfer_request_id UUID,
+    ADD COLUMN transfer_request_id UUID NOT NULL,
     ADD COLUMN duplicate_pending_approved BOOLEAN NOT NULL DEFAULT FALSE,
     ADD COLUMN ordinary_transaction_id VARCHAR(50),
 
@@ -67,14 +71,8 @@ ALTER TABLE intermesh_transactions
     ),
 
     ADD CONSTRAINT ck_intermesh_registered_transaction CHECK (
-        transfer_request_id IS NULL
-        OR
-        (
-            source_account_id IS NOT NULL
-            AND amount > 0
-            AND amount <= 9999999999999.99
-            AND status IN ('PENDING', 'APPROVED', 'FAILED')
-        )
+        amount > 0 AND amount <= 9999999999999.99
+        AND status IN ('PENDING', 'APPROVED', 'FAILED')
     );
 
 CREATE UNIQUE INDEX uq_intermesh_ordinary_duplicate

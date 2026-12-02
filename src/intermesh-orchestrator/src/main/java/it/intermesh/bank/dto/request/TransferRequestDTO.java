@@ -14,6 +14,11 @@ public class TransferRequestDTO {
     private String source_account;
     private String target_account;
     private String description = "";
+    private String beneficiary_name;
+    public String getBeneficiary_name() { return beneficiary_name; }
+    public void setBeneficiary_name(JsonNode value) {
+        beneficiary_name = it.intermesh.bank.validation.BeneficiaryNames.normalize(text(value));
+    }
 
     public String getDescription() { return description; }
     public void setDescription(JsonNode value) {

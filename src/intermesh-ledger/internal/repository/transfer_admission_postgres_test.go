@@ -25,7 +25,7 @@ func admissionIdentity() dto.VerifiedTransferIdentity {
 func admissionIntent(t *testing.T, n int) dto.TransferIntent {
 	t.Helper()
 	return dto.TransferIntent{RequestID: dto.TransferRequestID(fmt.Sprintf("00000000-0000-4000-8000-%012x", n)),
-		SourceAccountID: "SOURCE", Destination: "TEST-DESTINATION", Amount: exactAmount(t, "12.30")}
+		SourceAccountID: "SOURCE", Destination: "IT7900001001", BeneficiaryName: "Mario Rossi", Amount: exactAmount(t, "12.30")}
 }
 
 func admit(t *testing.T, repo *AccountRepository, intent dto.TransferIntent) dto.TransferAdmissionResult {
@@ -233,7 +233,7 @@ func TestPostgresAdmissionReplays(t *testing.T) {
 	other := admissionIntent(t, 2)
 	originalRejection := rejectAdmission(t, repo, dto.TransferIntent{
 		RequestID: other.RequestID, SourceAccountID: other.SourceAccountID,
-		Destination: other.Destination, Amount: other.Amount, AllowDuplicatePendingTransfer: true,
+		Destination: other.Destination, BeneficiaryName: other.BeneficiaryName, Amount: other.Amount, AllowDuplicatePendingTransfer: true,
 	}, dto.DuplicateApprovalNotEligible, 0)
 	admit(t, repo, admissionIntent(t, 3))
 	other.AllowDuplicatePendingTransfer = true
@@ -270,7 +270,7 @@ func TestPostgresAdmissionIdentityAndIntentIsolation(t *testing.T) {
 		want error
 	}{
 		{"changed source", func(i *dto.TransferIntent, _ *dto.VerifiedTransferIdentity) { i.SourceAccountID = "OTHER" }, ErrTransferIntentConflict},
-		{"changed destination", func(i *dto.TransferIntent, _ *dto.VerifiedTransferIdentity) { i.Destination = "OTHER-DESTINATION" }, ErrTransferIntentConflict},
+		{"changed destination", func(i *dto.TransferIntent, _ *dto.VerifiedTransferIdentity) { i.Destination = "DE1100002002" }, ErrTransferIntentConflict},
 		{"changed amount", func(i *dto.TransferIntent, _ *dto.VerifiedTransferIdentity) { i.Amount = exactAmount(t, "12.31") }, ErrTransferIntentConflict},
 		{"changed permission", func(i *dto.TransferIntent, _ *dto.VerifiedTransferIdentity) { i.AllowDuplicatePendingTransfer = true }, ErrTransferIntentConflict},
 		{"other subject", func(_ *dto.TransferIntent, i *dto.VerifiedTransferIdentity) { i.Subject = "other-subject" }, ErrTransferUnauthorized},
@@ -314,8 +314,9 @@ func TestPostgresAdmissionExactAmountsAndLiquidity(t *testing.T) {
 				t.Fatalf("replay must precede liquidity checks: %+v %v", replay, err)
 			}
 			assertAdmissionUnchanged(t, db, before)
+			execTestSQL(t, db, `INSERT INTO intermesh_accounts(account_id,user_id,iban,holder_name,balance) VALUES ('DESTINATION2','recipient','DE1100002002','Mario Rossi',0)`)
 			newIntent := admissionIntent(t, 2)
-			newIntent.Destination = "ANOTHER-DESTINATION"
+			newIntent.Destination = "DE1100002002"
 			newIntent.Amount = exactAmount(t, "0.01")
 			rejectAdmission(t, repo, newIntent, dto.InsufficientFunds, 0)
 			assertBalances(t, db, "SOURCE", "0.00", value)
@@ -327,11 +328,13 @@ func TestPostgresAdmissionDistinctIntents(t *testing.T) {
 	repo, db := postgresRepository(t)
 	seedAccount(t, db, "SOURCE", "100.00")
 	seedAccount(t, db, "OTHER", "100.00")
+	execTestSQL(t, db, `INSERT INTO intermesh_accounts(account_id,user_id,iban,holder_name,balance) VALUES ('DESTINATION2','recipient','DE1100002002','Mario Rossi',0) ON CONFLICT DO NOTHING`)
+	execTestSQL(t, db, `INSERT INTO intermesh_accounts(account_id,user_id,iban,holder_name,balance) VALUES ('DESTINATION3','recipient','FR3700004000','Mario Rossi',0) ON CONFLICT DO NOTHING`)
 	original := admissionIntent(t, 1)
 	admit(t, repo, original)
 	for n, edit := range []func(*dto.TransferIntent){
-		func(i *dto.TransferIntent) { i.Destination = "test-destination" },
-		func(i *dto.TransferIntent) { i.Destination = "TEST-DESTINATION " },
+		func(i *dto.TransferIntent) { i.Destination = "FR3700004000" },
+		func(i *dto.TransferIntent) { i.Destination = "DE1100002002" },
 		func(i *dto.TransferIntent) { i.Amount = exactAmount(t, "12.31") },
 		func(i *dto.TransferIntent) { i.SourceAccountID = "OTHER" },
 	} {
@@ -351,16 +354,17 @@ func TestPostgresAdmissionDistinctIntents(t *testing.T) {
 	assertAdmissionUnchanged(t, db, before)
 }
 
-func TestPostgresAdmissionLegacyCycles(t *testing.T) {
+func TestPostgresAdmissionCorruptCycles(t *testing.T) {
 	for _, roots := range []int{1, 2, 3} {
 		t.Run(fmt.Sprint(roots), func(t *testing.T) {
 			repo, db := postgresRepository(t)
 			seedAccount(t, db, "SOURCE", "100.00")
 			for i := 0; i < roots; i++ {
-				// Seed pre-registry transactions directly; production admission cannot create multiple ordinary roots.
-				execTestSQL(t, db, `UPDATE intermesh_accounts SET balance=balance-12.30,frozen_balance=frozen_balance+12.30 WHERE account_id='SOURCE';
-                    INSERT INTO intermesh_transactions (transaction_id,source_account_id,target_iban,amount,status)
-                    VALUES ('TX-IM-' || gen_random_uuid()::text,'SOURCE','TEST-DESTINATION',12.30,'PENDING')`)
+				// Corrupt multiple ordinary roots can only be injected outside admission.
+				id := fmt.Sprintf("00000000-0000-4000-8000-%012x", 100+i)
+				execTestSQL(t, db, `INSERT INTO intermesh_transfer_requests(transfer_request_id,issuer,subject,source_account_id,target_iban,amount,allow_duplicate_pending_transfer,admission_status,beneficiary_name) VALUES ($1,'issuer','subject','SOURCE','IT7900001001',12.30,false,'ADMITTED','Mario Rossi');`, id)
+				execTestSQL(t, db, `UPDATE intermesh_accounts SET balance=balance-12.30,frozen_balance=frozen_balance+12.30 WHERE account_id='SOURCE'`)
+				execTestSQL(t, db, `INSERT INTO intermesh_transactions(transaction_id,source_account_id,destination_account_id,target_iban,amount,status,transfer_request_id) VALUES ('TX-IM-' || gen_random_uuid()::text,'SOURCE','DESTINATION','IT7900001001',12.30,'PENDING',$1)`, id)
 			}
 			intent := admissionIntent(t, 1)
 			intent.AllowDuplicatePendingTransfer = true
@@ -525,16 +529,16 @@ func TestPostgresAdmissionRejectsInconsistentRegistry(t *testing.T) {
 			if admitted {
 				execTestSQL(t, db, `INSERT INTO intermesh_transfer_requests
 					(transfer_request_id,issuer,subject,source_account_id,target_iban,amount,
-					allow_duplicate_pending_transfer,admission_status) VALUES ($1,$2,$3,'SOURCE',$4,12.30,false,'ADMITTED')`,
+					allow_duplicate_pending_transfer,admission_status,beneficiary_name) VALUES ($1,$2,$3,'SOURCE',$4,12.30,false,'ADMITTED','Mario Rossi')`,
 					string(intent.RequestID), admissionIdentity().Issuer, admissionIdentity().Subject, intent.Destination)
 			} else {
 				rejectAdmission(t, repo, dto.TransferIntent{RequestID: intent.RequestID, SourceAccountID: "SOURCE",
-					Destination: intent.Destination, Amount: intent.Amount, AllowDuplicatePendingTransfer: true},
+					Destination: intent.Destination, BeneficiaryName: intent.BeneficiaryName, Amount: intent.Amount, AllowDuplicatePendingTransfer: true},
 					dto.DuplicateApprovalNotEligible, 0)
 				intent.AllowDuplicatePendingTransfer = true
 				execTestSQL(t, db, `INSERT INTO intermesh_transactions
-					(transaction_id,source_account_id,target_iban,amount,status,transfer_request_id)
-					VALUES ('TX-IM-inconsistent','SOURCE',$1,12.30,'PENDING',$2)`, intent.Destination, string(intent.RequestID))
+					(transaction_id,source_account_id,target_iban,amount,status,transfer_request_id,destination_account_id)
+					VALUES ('TX-IM-inconsistent','SOURCE',$1,12.30,'PENDING',$2,'DESTINATION')`, intent.Destination, string(intent.RequestID))
 			}
 			before := admissionSnapshot(t, db)
 			result, err := repo.AdmitTransfer(context.Background(), admissionIdentity(), intent)

@@ -16,6 +16,7 @@ import (
 
 func postgresRepository(t *testing.T) (*AccountRepository, *sql.DB) {
 	db := testutil.Postgres(t)
+
 	return NewAccountRepository(db), db
 }
 
@@ -37,6 +38,7 @@ func exactAmount(t *testing.T, value string) dto.Amount {
 
 func seedAccount(t *testing.T, db *sql.DB, id, balance string) {
 	t.Helper()
+	execTestSQL(t, db, `INSERT INTO intermesh_accounts(account_id,user_id,iban,holder_name,balance) VALUES ('DESTINATION','recipient','IT7900001001','Mario Rossi',0) ON CONFLICT DO NOTHING`)
 	execTestSQL(t, db, `INSERT INTO intermesh_accounts (account_id,user_id,iban,holder_name,balance)
 		VALUES ($1,'synthetic-user',$1,'Synthetic Test',$2)`, id, balance)
 }
@@ -49,7 +51,7 @@ func freezeReference(t *testing.T, repo *AccountRepository, account, amount stri
 		t.Fatal(err)
 	}
 	result, err := repo.AdmitTransfer(context.Background(), admissionIdentity(), dto.TransferIntent{
-		RequestID: requestID, SourceAccountID: account, Destination: "TEST-DESTINATION", Amount: value})
+		RequestID: requestID, SourceAccountID: account, Destination: "IT7900001001", BeneficiaryName: "Mario Rossi", Amount: value})
 	id := result.TransactionID
 	if err != nil {
 		t.Fatal(err)
@@ -272,9 +274,11 @@ func TestPostgresConcurrentFinalization(t *testing.T) {
 				if operations[winner] {
 					assertBalances(t, db, "SOURCE", "100.00", "0.00")
 					assertStatus(t, db, ref, "FAILED")
+					assertBalances(t, db, "DESTINATION", "0.00", "0.00")
 				} else {
 					assertBalances(t, db, "SOURCE", "87.70", "0.00")
 					assertStatus(t, db, ref, "APPROVED")
+					assertBalances(t, db, "DESTINATION", "12.30", "0.00")
 				}
 			})
 		}
@@ -320,9 +324,8 @@ func TestPostgresInsufficientFrozenBalance(t *testing.T) {
 func TestPostgresLegacyTransactionID(t *testing.T) {
 	repo, db := postgresRepository(t)
 	seedAccount(t, db, "SOURCE", "100.00")
-	execTestSQL(t, db, `UPDATE intermesh_accounts SET balance=87.70,frozen_balance=12.30 WHERE account_id='SOURCE';
-		INSERT INTO intermesh_transactions (transaction_id,source_account_id,target_iban,amount,status)
-		VALUES ('TX-IM-12345678','SOURCE','TEST',12.30,'PENDING')`)
+	original := freezeReference(t, repo, "SOURCE", "12.30")
+	execTestSQL(t, db, `UPDATE intermesh_transactions SET transaction_id='TX-IM-12345678' WHERE transaction_id=$1`, original.TransactionID)
 	ref := dto.TransactionReference{TransactionID: "TX-IM-12345678", AccountID: "SOURCE", Amount: exactAmount(t, "12.3000")}
 	if _, err := repo.CommitReferencedTransaction(ref); err != nil {
 		t.Fatal(err)

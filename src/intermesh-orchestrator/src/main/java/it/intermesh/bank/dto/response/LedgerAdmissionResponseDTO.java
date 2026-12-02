@@ -14,17 +14,18 @@ public final class LedgerAdmissionResponseDTO {
             "(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
     private static final Set<String> REJECTIONS = Set.of("DUPLICATE_APPROVAL_REQUIRED",
             "DUPLICATE_APPROVAL_NOT_ELIGIBLE", "DUPLICATE_EXCEPTION_USED", "ACTIVE_CYCLE_BLOCKED",
-            "ACTIVE_CYCLE_CONFLICT", "INSUFFICIENT_FUNDS");
+            "ACTIVE_CYCLE_CONFLICT", "INSUFFICIENT_FUNDS", "DESTINATION_UNAVAILABLE", "BENEFICIARY_NO_MATCH", "SELF_TRANSFER_NOT_ALLOWED");
     private final JsonNode value;
 
     @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
     public LedgerAdmissionResponseDTO(JsonNode value) {
         if (value == null || !value.isObject()) throw invalid();
         Set<String> fields = Set.of("status", "transfer_request_id", "admission_status", "rejection_code",
-                "transaction_id", "transaction_state", "new_transaction_created", "duplicate_pending_approved", "matching_pending_count", "description");
+                "transaction_id", "transaction_state", "new_transaction_created", "duplicate_pending_approved", "matching_pending_count", "description", "beneficiary_name");
         value.fieldNames().forEachRemaining(key -> { if (!fields.contains(key)) throw invalid(); });
         this.value = value.deepCopy();
         if (!text("description").equals(it.intermesh.bank.validation.TransferDescriptions.normalize(text("description")))) throw invalid();
+        if (!text("beneficiary_name").equals(it.intermesh.bank.validation.BeneficiaryNames.normalize(text("beneficiary_name")))) throw invalid();
         text("status");
         if (!validRequestId(text("transfer_request_id"))) throw invalid();
         text("admission_status");
@@ -57,13 +58,14 @@ public final class LedgerAdmissionResponseDTO {
                     || bool("duplicate_pending_approved") != approval
                     || (isNew() && !"PENDING".equals(text("transaction_state")))) throw invalid();
         } else {
-            int expected = "INSUFFICIENT_FUNDS".equals(text("rejection_code")) ? 422 : 409;
+            int expected = Set.of("INSUFFICIENT_FUNDS","DESTINATION_UNAVAILABLE","BENEFICIARY_NO_MATCH","SELF_TRANSFER_NOT_ALLOWED").contains(text("rejection_code")) ? 422 : 409;
             if (httpStatus != expected || !"REJECTED".equals(status)) throw invalid();
         }
     }
 
     public static boolean validRequestId(String value) { return value != null && UUID.matcher(value).matches(); }
     public boolean isNew() { return bool("new_transaction_created"); }
+    public String beneficiaryName() { return text("beneficiary_name"); }
     public String description() { return text("description"); }
     public String transactionId() { return text("transaction_id"); }
     @JsonValue public JsonNode toJson() { return value.deepCopy(); }

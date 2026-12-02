@@ -32,14 +32,14 @@ func TestPostgresTransferRecoveryInFlightVisibility(t *testing.T) {
 	}
 	if _, err := writer.Exec(`INSERT INTO intermesh_transfer_requests
 		(transfer_request_id,issuer,subject,source_account_id,target_iban,amount,
-		allow_duplicate_pending_transfer,admission_status)
-		VALUES ($1,$2,$3,'SOURCE',$4,12.30,false,'ADMITTED')`,
+		allow_duplicate_pending_transfer,admission_status,beneficiary_name)
+		VALUES ($1,$2,$3,'SOURCE',$4,12.30,false,'ADMITTED','Mario Rossi')`,
 		string(intent.RequestID), identity.Issuer, identity.Subject, intent.Destination); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := writer.Exec(`INSERT INTO intermesh_transactions
-		(transaction_id,source_account_id,target_iban,amount,status,transfer_request_id)
-		VALUES ('TX-IM-00000000-0000-4000-8000-000000000001','SOURCE',$1,12.30,'PENDING',$2)`,
+		(transaction_id,source_account_id,target_iban,amount,status,transfer_request_id,destination_account_id)
+		VALUES ('TX-IM-00000000-0000-4000-8000-000000000001','SOURCE',$1,12.30,'PENDING',$2,'DESTINATION')`,
 		intent.Destination, string(intent.RequestID)); err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +66,8 @@ func TestPostgresTransferRecoveryInconsistentAdmission(t *testing.T) {
 	identity, intent := admissionIdentity(), admissionIntent(t, 1)
 	execTestSQL(t, db, `INSERT INTO intermesh_transfer_requests
 		(transfer_request_id,issuer,subject,source_account_id,target_iban,amount,
-		allow_duplicate_pending_transfer,admission_status)
-		VALUES ($1,$2,$3,'SOURCE',$4,12.30,false,'ADMITTED')`,
+		allow_duplicate_pending_transfer,admission_status,beneficiary_name)
+		VALUES ($1,$2,$3,'SOURCE',$4,12.30,false,'ADMITTED','Mario Rossi')`,
 		string(intent.RequestID), identity.Issuer, identity.Subject, intent.Destination)
 	before := admissionSnapshot(t, db)
 	if result, err := repo.GetTransferRequest(context.Background(), identity, intent.RequestID); !errors.Is(err, ErrTransferInfrastructure) || errors.Is(err, ErrTransferRequestNotFound) || result != (dto.TransferAdmissionResult{}) {

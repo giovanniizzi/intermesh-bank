@@ -16,6 +16,7 @@ import (
 func postgresTransferMux(t *testing.T) (*sql.DB, *http.ServeMux) {
 	t.Helper()
 	db := testutil.Postgres(t)
+	execHTTPTestSQL(t, db, `INSERT INTO intermesh_accounts(account_id,user_id,iban,holder_name,balance) VALUES ('DESTINATION','recipient','IT7900001001','Mario Rossi',0)`)
 	execHTTPTestSQL(t, db, `INSERT INTO intermesh_accounts (account_id,user_id,iban,holder_name,balance)
 		VALUES ('SOURCE','synthetic-user','TEST-SOURCE','Synthetic User',100.00)`)
 	repo := repository.NewAccountRepository(db)
@@ -160,7 +161,7 @@ func TestPostgresTransferHTTPPrivacyAndNoLegacyFallback(t *testing.T) {
 	if w.Code != 409 || !strings.Contains(w.Body.String(), "REQUEST_INTENT_CONFLICT") {
 		t.Fatalf("UUID intent mismatch: %d %s", w.Code, w.Body.String())
 	}
-	legacyBody := `{"account_id":"SOURCE","target_account":"TEST-RECIPIENT-IBAN","amount":12.30}`
+	legacyBody := `{"account_id":"SOURCE","target_account":"IT7900001001","beneficiary_name":"Mario Rossi","amount":12.30}`
 	w = performTransferRequest(t, mux, transferTestRequest("POST", "/v1/ledger/freeze", legacyBody))
 	if w.Code != 400 {
 		t.Fatalf("strict route accepted legacy freeze: %d", w.Code)

@@ -13,7 +13,7 @@ The build runs offline and installs nothing.
 Ordinary `go test ./...` runs skip this opt-in test unless its fixture variables
 are supplied by the runner.
 
-The runner creates a temporary PostgreSQL instance with TCP disabled and an
+The runner executes all Ledger packages with race detection. It creates a temporary PostgreSQL instance with TCP disabled and an
 isolated schema using the shared SQL test fixture. It starts the packaged
 Orchestrator and a loopback HTTP server serving Ledger's production router,
 handlers and repository. Ledger's command-line launcher is not used, so its
@@ -30,3 +30,12 @@ Java, HTTP listeners, the schema and the temporary PostgreSQL instance are
 cleaned up on success and ordinary test failures. Interrupt the runner normally
 to let cleanup finish; forcibly killing the process cannot guarantee cleanup.
 No application Secret or externally supplied database URL is used.
+
+The repository suite also covers real PostgreSQL recipient credits, opposite-direction
+admission and settlement through two repository instances, concurrent finalizers,
+terminal conflicts, exact decimal values, atomic compensation, injected failures
+after each financial write, lost commit acknowledgments, beneficiary revalidation
+and account-relative history. The integration runner covers signed-JWT verification,
+source ownership and Java → Go contract propagation. A locally available PostgreSQL
+version can differ from the deployment version; rerun against PostgreSQL 17 before
+deployment when that version is available.

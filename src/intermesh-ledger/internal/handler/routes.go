@@ -10,6 +10,7 @@ func NewRouter(repo *repository.AccountRepository) *http.ServeMux {
 	ledger := NewLedgerHandler(repo)
 	mux := http.NewServeMux()
 	NewTransferHandler(repo).RegisterRoutes(mux)
+	registerBeneficiary(mux, repo)
 	mux.HandleFunc("POST /v1/ledger/accounts", ledger.HandleCreateAccount)
 	mux.HandleFunc("POST /v1/ledger/commit", ledger.HandleCommit)
 	mux.HandleFunc("POST /v1/ledger/unfreeze", ledger.HandleUnfreeze)

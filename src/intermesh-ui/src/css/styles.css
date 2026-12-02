@@ -209,3 +209,5 @@ h3 { font-size: 15px; font-weight: 600; margin-bottom: 16px; }
     html { scroll-behavior: auto; }
     *, *::before, *::after { transition: none !important; }
 }
+
+.incoming-amount, .beneficiary-match { color: #15803d; }

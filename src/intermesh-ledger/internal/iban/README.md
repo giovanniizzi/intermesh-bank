@@ -26,10 +26,11 @@ use only the Go standard library. The JavaScript frontend uses the same rules,
 normalizes new recipient input and displays valid identifiers in groups of four.
 Both test suites consume [shared examples](testdata/examples.json).
 
-The transfer API retains its opaque destination-string contract. Existing saved
-request destinations are not rewritten or revalidated when replayed. Format
-validation does not prove account existence, ownership or payment eligibility,
-and the demo does not implement recipient settlement.
+The transfer API requires a canonical Intermesh Bank IBAN, an existing internal
+recipient account and a matching beneficiary name. Format validation alone does
+not prove account existence or payment eligibility. Ledger revalidates the stored
+beneficiary before atomically settling an admitted transfer. See the
+[database contract](../../../../applications/prerequisites/dependencies/postgresql/README.md#internal-transfers).
 
 Use the documented clean initialization of the disposable application database
 when adopting these seed identifiers. Deploy the matching Ledger and UI together;

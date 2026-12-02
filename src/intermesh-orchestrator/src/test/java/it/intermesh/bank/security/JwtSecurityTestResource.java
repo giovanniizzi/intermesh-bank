@@ -218,6 +218,18 @@ public class JwtSecurityTestResource implements QuarkusTestResourceLifecycleMana
                 String owner = (String) request.get("user_id");
                 lastOwner.set(owner);
                 respond(exchange, 200, account(owner));
+            } else if (path.equals("/v1/ledger/beneficiaries/verify")) {
+                Map<String,Object> request=json.readValue(exchange.getRequestBody(),new TypeReference<>(){});
+                transferCalls.add("verify");
+                if (identity(exchange).size()!=3) { respond(exchange,401,Map.of()); return; }
+                switch (request.get("beneficiary_name").toString()) {
+                    case "Unavailable" -> respond(exchange,503,Map.of("holder_name","Must not escape"));
+                    case "Limited" -> respond(exchange,429,Map.of());
+                    case "Malformed" -> respond(exchange,200,Map.of("status","MATCH","holder_name","Must not escape"));
+                    case "Missing" -> respond(exchange,200,Map.of("status","UNAVAILABLE","reason","DESTINATION_UNAVAILABLE"));
+                    case "Bob" -> respond(exchange,200,Map.of("status","MATCH"));
+                    default -> respond(exchange,200,Map.of("status","NO_MATCH"));
+                }
             } else if (path.equals("/v1/ledger/freeze") || path.equals("/v1/ledger/commit")
                     || path.equals("/v1/ledger/unfreeze")) {
                 financialOperation(exchange, path.substring("/v1/ledger/".length()));
@@ -281,7 +293,7 @@ public class JwtSecurityTestResource implements QuarkusTestResourceLifecycleMana
                     respond(exchange, 200, List.of());
                 } else {
                     respond(exchange, 200, List.of(Map.of("transaction_id", "TX-" + id,
-                            "target_iban", "TEST-TARGET-IBAN", "amount", 12.5, "status", "COMMITTED",
+                            "counterparty_iban", "TEST-TARGET-IBAN", "direction", "OUTGOING", "amount", 12.5, "status", "APPROVED",
                             "timestamp", "2026-01-01 12:00:00+00")));
                 }
                 return;
@@ -380,6 +392,7 @@ public class JwtSecurityTestResource implements QuarkusTestResourceLifecycleMana
     private Map<String, Object> admissionBody(String id, SyntheticAdmission admission, String status, boolean created) {
         Map<String, Object> result = new java.util.LinkedHashMap<>();
         result.put("status", status);
+        result.put("beneficiary_name", admission.intent().get("beneficiary_name"));
         result.put("description", admission.intent().get("description"));
         result.put("transfer_request_id", id);
         result.put("admission_status", admission.rejection() == null ? "ADMITTED" : "REJECTED");
@@ -429,7 +442,7 @@ public class JwtSecurityTestResource implements QuarkusTestResourceLifecycleMana
             if (caller.size() != 3 || !(request.get("transfer_request_id") instanceof String id)
                     || !id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
                     || !(request.get("allowDuplicatePendingTransfer") instanceof Boolean)
-                    || !request.keySet().equals(java.util.Set.of("transfer_request_id", "account_id", "target_account", "amount", "allowDuplicatePendingTransfer", "description"))) {
+                    || !request.keySet().equals(java.util.Set.of("transfer_request_id", "account_id", "target_account", "amount", "allowDuplicatePendingTransfer", "description", "beneficiary_name"))) {
                 respond(exchange, 400, Map.of("error", "Invalid admission")); return;
             }
             requestId = id.toLowerCase(java.util.Locale.ROOT);
@@ -489,6 +502,13 @@ public class JwtSecurityTestResource implements QuarkusTestResourceLifecycleMana
                     || frozenBalance.get().compareTo(transaction.amount()) < 0) {
                 respond(exchange, 409, Map.of("error", "Transaction conflict")); return;
             }
+        }
+        if (operation.equals("commit") && mode.equals("business-rejection")) {
+            mutationCalls.incrementAndGet();
+            availableBalance.updateAndGet(value -> value.add(transaction.amount()));
+            frozenBalance.updateAndGet(value -> value.subtract(transaction.amount()));
+            transactions.put(transactionId,new SyntheticTransaction(accountId,transaction.amount(),transaction.target_iban(),"FAILED"));
+            respond(exchange,422,Map.of("status","SETTLEMENT_REJECTED","transaction_state","FAILED","transaction_id",transactionId)); return;
         }
         if (status == 200 && !mode.equals("acknowledge-only")) {
             mutationCalls.incrementAndGet();

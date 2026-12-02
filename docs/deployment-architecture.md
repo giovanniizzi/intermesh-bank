@@ -180,8 +180,19 @@ A replay or persisted admission result can return before Fraud/commit, without
 repeating the financial workflow. The browser retains request intent in
 sessionStorage and can query `/api/v1/transfer-requests/{transfer_request_id}`.
 Recovery is a read of persisted state, not an automatic POST retry. Duplicate
-confirmation is explicit. The workflow records the destination but does not
-implement recipient settlement.
+confirmation is explicit. Ledger binds admission to an internal recipient and beneficiary name. Commit
+atomically consumes the source reservation and credits that recipient. A failed
+business validation releases the still-PENDING reservation atomically; an unknown
+HTTP outcome requires status recovery. Incoming history contains only settled
+APPROVED transfers. Sender and recipient views share one financial transaction.
+
+Beneficiary verification returns match status without exposing the stored holder
+name. Matching uses Unicode simple case folding and whitespace normalization,
+without fuzzy matching. Verification budgets are bounded per Ledger instance and
+are not global multicluster rate limits. Account-holder names are demo labels,
+rather than independently verified legal identities. See the
+[database contract](../applications/prerequisites/dependencies/postgresql/README.md#internal-transfers)
+for settlement, history and initialization details.
 
 ## Authentication and application sessions
 

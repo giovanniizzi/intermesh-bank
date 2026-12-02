@@ -66,6 +66,8 @@ func (h *LedgerHandler) HandleCreateAccount(w http.ResponseWriter, r *http.Reque
 func finalizationError(w http.ResponseWriter, err error) {
 	status, message := http.StatusInternalServerError, "Database processing error"
 	switch {
+	case errors.Is(err, repository.ErrTransactionCommitUnknown):
+		status, message = http.StatusGatewayTimeout, "Transaction outcome is not confirmed"
 	case errors.Is(err, repository.ErrInvalidTransactionReference):
 		status, message = http.StatusBadRequest, "Invalid transaction reference"
 	case errors.Is(err, repository.ErrTransactionNotFound):
@@ -86,6 +88,10 @@ func (h *LedgerHandler) HandleCommit(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := h.Repo.CommitReferencedTransaction(ref)
 	if err != nil {
+		if errors.Is(err, repository.ErrSettlementRejected) {
+			transferJSON(w, 422, map[string]string{"status": "SETTLEMENT_REJECTED", "transaction_id": ref.TransactionID, "transaction_state": "FAILED"})
+			return
+		}
 		finalizationError(w, err)
 		return
 	}

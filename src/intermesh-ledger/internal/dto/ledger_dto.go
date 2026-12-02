@@ -16,10 +16,12 @@ type AccountCreationPayloadDTO struct {
 }
 
 type TransactionHistoryDTO struct {
-	TransactionID string  `json:"transaction_id"`
-	TargetIBAN    string  `json:"target_iban"`
-	Description   string  `json:"description"`
-	Amount        float64 `json:"amount"`
-	Status        string  `json:"status"`
-	Timestamp     string  `json:"timestamp"`
+	SettledAt        *string `json:"settled_at"`
+	TransactionID    string  `json:"transaction_id"`
+	CounterpartyIBAN string  `json:"counterparty_iban"`
+	Direction        string  `json:"direction"`
+	Description      string  `json:"description"`
+	Amount           float64 `json:"amount"`
+	Status           string  `json:"status"`
+	Timestamp        string  `json:"timestamp"`
 }

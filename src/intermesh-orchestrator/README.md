@@ -3,7 +3,7 @@
 The Java 21 / Quarkus 3.35.4 Orchestrator is the backend entry point for Intermesh
 Bank. It verifies browser JWTs independently of Istio, isolates authenticated local
 sessions, checks banking-resource ownership and coordinates Ledger and Fraud HTTP
-calls. It does not settle the destination account.
+calls. Ledger atomically settles internal transfers between existing accounts.
 
 ## Build and test
 
@@ -73,6 +73,7 @@ Banking routes under `/api/v1` include:
 | `GET /accounts/{userID}` | Same-user lookup using the verified owner key. |
 | `POST /accounts` | Creation for the verified owner with exact opening-deposit validation. |
 | `GET /account/{id}/transactions` | Account lookup and ownership check before history retrieval. |
+| `POST /beneficiaries/verify` | Source ownership check and sanitized beneficiary match status. |
 | `POST /transfers` | Source ownership check before admission/freeze, Fraud and transaction-specific finalization. |
 | `GET /transfer-requests/{transfer_request_id}` | Persisted request recovery scoped by verified identity. |
 

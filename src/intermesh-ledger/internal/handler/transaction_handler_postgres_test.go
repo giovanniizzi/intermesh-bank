@@ -15,6 +15,7 @@ import (
 
 func TestPostgresHTTPTransactionLifecycle(t *testing.T) {
 	db := testutil.Postgres(t)
+	execHTTPTestSQL(t, db, `INSERT INTO intermesh_accounts(account_id,user_id,iban,holder_name,balance) VALUES ('DESTINATION','recipient','IT7900001001','Mario Rossi',0)`)
 	execHTTPTestSQL(t, db, `INSERT INTO intermesh_accounts (account_id,user_id,iban,holder_name,balance)
 		VALUES ('SOURCE','synthetic-user','TEST-IBAN','Synthetic Test',100.00),
 		('OTHER','synthetic-other','OTHER-IBAN','Synthetic Other',100.00)`)
@@ -46,7 +47,7 @@ func TestPostgresHTTPTransactionLifecycle(t *testing.T) {
 	freeze := func(amount string) string {
 		t.Helper()
 		sequence++
-		return decodeAcknowledgment(t, post("freeze", fmt.Sprintf(`{"transfer_request_id":"00000000-0000-4000-8000-%012d","account_id":"SOURCE","target_account":"TEST-RECIPIENT-IBAN","amount":%s,"allowDuplicatePendingTransfer":false}`, sequence, amount), 200))
+		return decodeAcknowledgment(t, post("freeze", fmt.Sprintf(`{"transfer_request_id":"00000000-0000-4000-8000-%012d","account_id":"SOURCE","target_account":"IT7900001001","beneficiary_name":"Mario Rossi","amount":%s,"allowDuplicatePendingTransfer":false}`, sequence, amount), 200))
 	}
 	ref := func(id, account, amount string) string {
 		return fmt.Sprintf(`{"transaction_id":%q,"account_id":%q,"amount":%s}`, id, account, amount)
@@ -124,7 +125,7 @@ func assertHTTPDBState(t *testing.T, db *sql.DB, balance, frozen string, statuse
 		if err := db.QueryRow(`SELECT status,target_iban FROM intermesh_transactions WHERE transaction_id=$1`, id).Scan(&status, &destination); err != nil {
 			t.Fatal(err)
 		}
-		if status != want || destination != "TEST-RECIPIENT-IBAN" {
+		if status != want || destination != "IT7900001001" {
 			t.Fatalf("transaction %s: status=%s destination=%s", id, status, destination)
 		}
 	}

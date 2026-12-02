@@ -8,7 +8,8 @@ import (
 )
 
 type AccountRepository struct {
-	db *sql.DB
+	db           *sql.DB
+	verification verificationBudget
 }
 
 func NewAccountRepository(db *sql.DB) *AccountRepository {
@@ -58,10 +59,16 @@ func (r *AccountRepository) GetBalance(accountID string) (dto.AccountDTO, error)
 }
 
 func (r *AccountRepository) GetHistory(accountID string) ([]dto.TransactionHistoryDTO, error) {
-	rows, err := r.db.Query(`SELECT t.transaction_id, t.target_iban, t.amount, t.status, t.timestamp::text, COALESCE(r.description, '')
-        FROM intermesh_transactions t
-        LEFT JOIN intermesh_transfer_requests r ON r.transfer_request_id = t.transfer_request_id
-        WHERE t.source_account_id = $1 ORDER BY t.timestamp DESC`, accountID)
+	rows, err := r.db.Query(`SELECT transaction_id,counterparty_iban,amount,status,event_time::text,description,direction,settled_at::text FROM (
+        SELECT t.transaction_id,t.target_iban AS counterparty_iban,t.amount,t.status,t.timestamp AS event_time,r.description,'OUTGOING' AS direction,t.settled_at
+        FROM intermesh_transactions t JOIN intermesh_transfer_requests r USING (transfer_request_id)
+        WHERE t.source_account_id=$1
+        UNION ALL
+        SELECT t.transaction_id,a.iban,t.amount,t.status,t.settled_at,r.description,'INCOMING',t.settled_at
+        FROM intermesh_transactions t JOIN intermesh_transfer_requests r USING (transfer_request_id)
+        JOIN intermesh_accounts a ON a.account_id=t.source_account_id
+        WHERE t.destination_account_id=$1 AND t.status='APPROVED'
+        ) history ORDER BY event_time DESC,transaction_id DESC`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +77,7 @@ func (r *AccountRepository) GetHistory(accountID string) ([]dto.TransactionHisto
 	history := make([]dto.TransactionHistoryDTO, 0)
 	for rows.Next() {
 		var tx dto.TransactionHistoryDTO
-		if err := rows.Scan(&tx.TransactionID, &tx.TargetIBAN, &tx.Amount, &tx.Status, &tx.Timestamp, &tx.Description); err != nil {
+		if err := rows.Scan(&tx.TransactionID, &tx.CounterpartyIBAN, &tx.Amount, &tx.Status, &tx.Timestamp, &tx.Description, &tx.Direction, &tx.SettledAt); err != nil {
 			return nil, err
 		}
 		history = append(history, tx)

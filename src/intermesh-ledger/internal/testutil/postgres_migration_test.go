@@ -8,7 +8,6 @@ import (
 	"intermesh-ledger/internal/dto"
 	"intermesh-ledger/internal/repository"
 	"intermesh-ledger/internal/testutil"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -34,7 +33,7 @@ func seedSource(t *testing.T, db *sql.DB) {
 	t.Helper()
 	execSQL(t, db, `INSERT INTO intermesh_accounts
 		(account_id,user_id,iban,holder_name,balance)
-		VALUES ('SOURCE','synthetic-user','TEST-SOURCE','Synthetic User',100.00)`)
+		VALUES ('SOURCE','synthetic-user','TEST-SOURCE','Synthetic User',100.00),('DESTINATION','recipient','IT7900001001','Mario Rossi',0)`)
 }
 
 func uuid(n int) string          { return fmt.Sprintf("00000000-0000-4000-8000-%012x", n) }
@@ -46,14 +45,14 @@ type requestRow struct {
 
 func request(n int) requestRow {
 	return requestRow{uuid(n), "https://issuer.example.invalid/realms/demo", "synthetic-subject",
-		"SOURCE", "TEST-DESTINATION", "12.30", false, "ADMITTED", nil}
+		"SOURCE", "IT7900001001", "12.30", false, "ADMITTED", nil}
 }
 
 func insertRequest(db *sql.DB, r requestRow) error {
 	_, err := db.Exec(`INSERT INTO intermesh_transfer_requests
 		(transfer_request_id,issuer,subject,source_account_id,target_iban,amount,
-		allow_duplicate_pending_transfer,admission_status,rejection_code)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		allow_duplicate_pending_transfer,admission_status,rejection_code,beneficiary_name)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Mario Rossi')`,
 		r.id, r.issuer, r.subject, r.source, r.destination, r.amount, r.permission, r.status, r.code)
 	return err
 }
@@ -63,94 +62,23 @@ type transactionRow struct {
 }
 
 func transaction(n int) transactionRow {
-	return transactionRow{transactionID(n), "SOURCE", "TEST-DESTINATION", "12.30", "PENDING", uuid(n), false, nil}
+	return transactionRow{transactionID(n), "SOURCE", "IT7900001001", "12.30", "PENDING", uuid(n), false, nil}
 }
 
 func insertTransaction(db *sql.DB, r transactionRow) error {
 	_, err := db.Exec(`INSERT INTO intermesh_transactions
 		(transaction_id,source_account_id,target_iban,amount,status,
-		transfer_request_id,duplicate_pending_approved,ordinary_transaction_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		transfer_request_id,duplicate_pending_approved,ordinary_transaction_id,destination_account_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'DESTINATION')`,
 		r.id, r.source, r.destination, r.amount, r.status, r.request, r.approved, r.parent)
 	return err
 }
 
-func rowsAsJSON(t *testing.T, db *sql.DB, query string) []string {
-	t.Helper()
-	rows, err := db.Query(query)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var result []string
-	for rows.Next() {
-		var row string
-		if err := rows.Scan(&row); err != nil {
-			t.Fatal(err)
-		}
-		result = append(result, row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return result
-}
-
-func legacySnapshot(t *testing.T, db *sql.DB) []string {
-	t.Helper()
-	accounts := rowsAsJSON(t, db, `SELECT row_to_json(a)::text FROM
-		(SELECT account_id,user_id,iban,holder_name,balance,frozen_balance
-		 FROM intermesh_accounts ORDER BY account_id) a`)
-	transactions := rowsAsJSON(t, db, `SELECT row_to_json(t)::text FROM
-		(SELECT transaction_id,source_account_id,target_iban,amount,status,timestamp
-		 FROM intermesh_transactions ORDER BY transaction_id) t`)
-	sequence := rowsAsJSON(t, db, `SELECT row_to_json(s)::text FROM
-		(SELECT last_value,is_called FROM intermesh_account_seq) s`)
-	return append(append(accounts, transactions...), sequence...)
-}
-
-func TestPostgresTransferRequestMigrationPreservesLegacy(t *testing.T) {
-	db := testutil.PostgresBeforeTransferRequests(t)
+func TestPostgresFreshSchemaRequiresCorrelatedInternalTransfer(t *testing.T) {
+	db := testutil.Postgres(t)
 	seedSource(t, db)
-	execSQL(t, db, `UPDATE intermesh_accounts SET balance=87.69,frozen_balance=12.31;
-		INSERT INTO intermesh_transactions
-		(transaction_id,source_account_id,target_iban,amount,status,timestamp) VALUES
-		('TX-IM-old-a','SOURCE','TEST-A',12.30,'PENDING','2020-01-02 03:04:05'),
-		('TX-IM-old-b','SOURCE','TEST-B',0.01,'PENDING','2020-01-02 03:04:06'),
-		('TX-IM-old-c','SOURCE','TEST-C',5.00,'APPROVED','2020-01-02 03:04:07'),
-		('TX-IM-old-d','SOURCE','TEST-D',2.00,'FAILED',NULL)`)
-	before := legacySnapshot(t, db)
-	testutil.ApplyTransferRequestsMigration(t, db)
-	if after := legacySnapshot(t, db); !reflect.DeepEqual(before, after) {
-		t.Fatalf("migration changed legacy data: before=%v after=%v", before, after)
-	}
-	var count int
-	if err := db.QueryRow(`SELECT count(*) FROM intermesh_transactions WHERE
-		transfer_request_id IS NULL AND ordinary_transaction_id IS NULL
-		AND NOT duplicate_pending_approved`).Scan(&count); err != nil || count != 4 {
-		t.Fatalf("legacy defaults: count=%d err=%v", count, err)
-	}
-	if err := db.QueryRow(`SELECT count(*) FROM intermesh_transfer_requests`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("migration fabricated request identities: count=%d err=%v", count, err)
-	}
-	execSQL(t, db, `INSERT INTO intermesh_transactions
-		(transaction_id,source_account_id,target_iban,amount,status) VALUES
-		('TX-IM-legacy-e','SOURCE','TEST-E',1.00,'PENDING'),
-		('TX-IM-legacy-f','SOURCE','TEST-F',2.00,'FAILED')`)
-	if err := db.QueryRow(`SELECT count(*) FROM intermesh_transactions WHERE
-		transfer_request_id IS NULL AND ordinary_transaction_id IS NULL
-		AND NOT duplicate_pending_approved`).Scan(&count); err != nil || count != 6 {
-		t.Fatalf("multiple legacy rows: count=%d err=%v", count, err)
-	}
-	_, err := db.Exec(`INSERT INTO intermesh_transactions
-		(transaction_id,source_account_id,target_iban,amount,status)
-		VALUES ('TX-IM-old-a','SOURCE','TEST',1.00,'PENDING')`)
-	requireSQLState(t, err, "23505")
-	_, err = db.Exec(`DELETE FROM intermesh_accounts WHERE account_id='SOURCE'`)
-	requireSQLState(t, err, "23503")
-	_, err = db.Exec(`INSERT INTO intermesh_accounts (account_id,user_id,iban,holder_name)
-		VALUES ('OTHER','other','TEST-SOURCE','Synthetic Other')`)
-	requireSQLState(t, err, "23505")
+	_, err := db.Exec(`INSERT INTO intermesh_transactions(transaction_id,source_account_id,destination_account_id,target_iban,amount,status) VALUES ('unregistered','SOURCE','DESTINATION','IT7900001001',1,'PENDING')`)
+	requireSQLState(t, err, "23502")
 }
 
 func TestPostgresTransferRequestRegistryValidRows(t *testing.T) {
@@ -269,9 +197,9 @@ func TestPostgresTransferRequestTransactionConstraints(t *testing.T) {
 		{"self parent", func(r *transactionRow) { r.approved, r.parent = true, r.id }, "23514"},
 		{"parent without approval", func(r *transactionRow) { r.parent = transactionID(1) }, "23514"},
 		{"approval without parent", func(r *transactionRow) { r.approved = true }, "23514"},
-		{"duplicate without request", func(r *transactionRow) { r.approved, r.parent, r.request = true, transactionID(1), nil }, "23514"},
+		{"duplicate without request", func(r *transactionRow) { r.approved, r.parent, r.request = true, transactionID(1), nil }, "23502"},
 		{"null approval marker", func(r *transactionRow) { r.approved = nil }, "23502"},
-		{"registered without source", func(r *transactionRow) { r.source = nil }, "23514"},
+		{"registered without source", func(r *transactionRow) { r.source = nil }, "23502"},
 		{"registered unknown source", func(r *transactionRow) { r.source = "MISSING" }, "23503"},
 		{"registered zero amount", func(r *transactionRow) { r.amount = "0.00" }, "23514"},
 		{"registered negative amount", func(r *transactionRow) { r.amount = "-0.01" }, "23514"},
@@ -321,7 +249,7 @@ func TestPostgresTransferRequestOneChildAcrossStatuses(t *testing.T) {
 			if err := insertTransaction(db, child); err != nil {
 				t.Fatal(err)
 			}
-			execSQL(t, db, `UPDATE intermesh_transactions SET status=$2 WHERE transaction_id=$1`, child.id, status)
+			execSQL(t, db, `UPDATE intermesh_transactions SET status=$2,settled_at=CASE WHEN $2::varchar='APPROVED' THEN clock_timestamp() ELSE NULL END WHERE transaction_id=$1`, child.id, status)
 			second := transaction(3)
 			second.approved, second.parent = true, transactionID(1)
 			requireSQLState(t, insertTransaction(db, second), "23505")
@@ -336,7 +264,7 @@ func TestPostgresTransferRequestFinalizationCompatibility(t *testing.T) {
 		t.Run(fmt.Sprintf("restore=%t", restore), func(t *testing.T) {
 			db := testutil.Postgres(t)
 			seedSource(t, db)
-			execSQL(t, db, `UPDATE intermesh_accounts SET balance=75.40,frozen_balance=24.60`)
+			execSQL(t, db, `UPDATE intermesh_accounts SET balance=75.40,frozen_balance=24.60 WHERE account_id='SOURCE'`)
 			for i := 1; i <= 2; i++ {
 				r := request(i)
 				r.permission = i == 2

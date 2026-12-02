@@ -1,22 +1,22 @@
 // Run with: jsc -m src/intermesh-ui/tests/transfer-requests.test.js
-import { TransferRequests, exactAmount, transferBody, describeIntent, REJECTION_MESSAGES, userScope, normalizeDescription } from '../src/js/transfer-requests.js';
+import { TransferRequests, exactAmount, transferBody, describeIntent, REJECTION_MESSAGES, userScope, normalizeDescription, normalizeBeneficiary } from '../src/js/transfer-requests.js';
 
 const tests = [];
 const test = (name, run) => tests.push({ name, run });
 function assert(value, message = 'Assertion failed') { if (!value) throw new Error(message); }
 function equal(a, b) { assert(JSON.stringify(a) === JSON.stringify(b), `${JSON.stringify(a)} != ${JSON.stringify(b)}`); }
 function throws(run) { let caught = false; try { run(); } catch { caught = true; } assert(caught, 'Expected rejection'); }
-const values = () => ({ source_account: 'ACC-A', target_account: 'ACC-B', amount: '12.30' });
+const values = () => ({ source_account: 'ACC-A', beneficiary_name: 'Bob', target_account: 'ACC-B', amount: '12.30' });
 const reply = (status, body) => ({ status, json: async () => body });
-const committed = () => reply(200, { description: '', ledgerTransferResponseDTO: { status: 'COMMITTED', transaction_id: 'TX-IM-synthetic' } });
+const committed = () => reply(200, { description: '', beneficiary_name: 'Bob', ledgerTransferResponseDTO: { status: 'COMMITTED', transaction_id: 'TX-IM-synthetic' } });
 function state(id, outcome = 'PENDING', kind = 'RECOVERED', approval = false) {
-    return { description: '', status: kind, transfer_request_id: id, admission_status: 'ADMITTED',
+    return { description: '', beneficiary_name: 'Bob', status: kind, transfer_request_id: id, admission_status: 'ADMITTED',
         transaction_id: 'TX-IM-synthetic', transaction_state: outcome,
         new_transaction_created: kind === 'FROZEN', duplicate_pending_approved: approval, matching_pending_count: 1 };
 }
 function rejected(id, code, recovery = false) {
-    return reply(recovery ? 200 : code === 'INSUFFICIENT_FUNDS' ? 422 : 409,
-        { description: '', status: recovery ? 'RECOVERED' : 'REJECTED', transfer_request_id: id, admission_status: 'REJECTED',
+    return reply(recovery ? 200 : ['INSUFFICIENT_FUNDS','DESTINATION_UNAVAILABLE','BENEFICIARY_NO_MATCH','SELF_TRANSFER_NOT_ALLOWED'].includes(code) ? 422 : 409,
+        { description: '', beneficiary_name: 'Bob', status: recovery ? 'RECOVERED' : 'REJECTED', transfer_request_id: id, admission_status: 'REJECTED',
             rejection_code: code, transaction_id: null, transaction_state: null,
             new_transaction_created: false, duplicate_pending_approved: false, matching_pending_count: 1 });
 }
@@ -68,7 +68,7 @@ test('intent is durable before POST; only actual Java fields and bearer authoriz
     await env.client.send(intent.transfer_request_id);
     equal(env.uuidCount, 1);
     equal(env.calls.length, 1);
-    equal(Object.keys(JSON.parse(env.calls[0].body)).sort(), ['description', 'allowDuplicatePendingTransfer', 'amount', 'source_account', 'target_account', 'transfer_request_id'].sort());
+    equal(Object.keys(JSON.parse(env.calls[0].body)).sort(), ['beneficiary_name', 'description', 'allowDuplicatePendingTransfer', 'amount', 'source_account', 'target_account', 'transfer_request_id'].sort());
     equal(env.calls[0].redirect, 'error');
     equal(env.calls[0].headers, { Authorization: 'Bearer synthetic-test-token', 'Content-Type': 'application/json' });
     assert(!env.storage.getItem(env.client.key).includes('synthetic-test-token'));
@@ -434,6 +434,22 @@ test('invalid descriptions allocate no request and mismatched commit description
     equal(env.client.active.notice, 'UNCONFIRMED');
 });
 
+test('beneficiary lexical validation matches shared Java and Go vectors',()=>{
+    const vectors=JSON.parse(readFile('src/intermesh-ledger/internal/dto/testdata/beneficiaries.json'));
+    for(const v of vectors.valid) equal(normalizeBeneficiary(v.input),v.normalized);
+    for(const v of vectors.invalid) throws(()=>normalizeBeneficiary(v));
+});
+test('saved beneficiary intent survives replay, recovery and duplicate approval unchanged',async()=>{
+    const env=fixture();const intent=env.client.create({...values(),beneficiary_name:'  Bob\u00a0  Smith '});
+    equal(intent.beneficiary_name,'Bob Smith');env.respond=async()=>{throw new Error('lost response');};
+    await env.client.send(intent.transfer_request_id);await env.client.send(intent.transfer_request_id);
+    equal(env.calls[0].body,env.calls[1].body);equal(JSON.parse(env.calls[0].body).beneficiary_name,'Bob Smith');
+    env.respond=async()=>rejected(intent.transfer_request_id,'DUPLICATE_APPROVAL_REQUIRED');
+    // Fixture must echo the immutable name, never an actual account holder.
+    env.respond=async()=>{const r=rejected(intent.transfer_request_id,'DUPLICATE_APPROVAL_REQUIRED');const b=await r.json();return reply(r.status,{...b,beneficiary_name:'Bob Smith'});};
+    await env.client.send(intent.transfer_request_id);const duplicate=env.client.approveDuplicate(intent.transfer_request_id);
+    equal(duplicate.beneficiary_name,'Bob Smith');equal(env.open().active.beneficiary_name,'Bob Smith');
+});
 let failed = 0;
 for (const { name, run } of tests) {
     try { await run(); print('PASS ' + name); }

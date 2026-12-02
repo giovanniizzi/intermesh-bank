@@ -39,17 +39,18 @@ type fraudPlan struct {
 func (p *fraudPlan) finish() { p.once.Do(func() { close(p.release) }) }
 
 type stack struct {
-	db     *sql.DB
-	url    string
-	issuer string
-	key    *rsa.PrivateKey
-	client *http.Client
-	plans  chan *fraudPlan
-	fraud  atomic.Int32
-	jwks   atomic.Int32
-	serial atomic.Int32
-	mu     sync.Mutex
-	calls  map[string]int
+	db       *sql.DB
+	url      string
+	issuer   string
+	key      *rsa.PrivateKey
+	client   *http.Client
+	plans    chan *fraudPlan
+	fraud    atomic.Int32
+	jwks     atomic.Int32
+	serial   atomic.Int32
+	scenario atomic.Int32
+	mu       sync.Mutex
+	calls    map[string]int
 }
 
 type reply struct {
@@ -98,7 +99,7 @@ func TestOrchestratorLedgerPostgres(t *testing.T) {
 		}
 		id := s.id()
 		s.plan(t, 200, false)
-		intent := strings.Replace(s.intent(id, "12.30", false), "TEST-DESTINATION", "DE1100002002", 1)
+		intent := strings.Replace(s.intent(id, "12.30", false), "IT7900001001", "DE1100002002", 1)
 		intent = strings.TrimSuffix(intent, "}") + `,"description":"  Invoice <123> ☕  "}`
 		expect(t, s.post(intent, s.token(t, "alice")), 200, "description", "Invoice <123> ☕")
 		expect(t, s.post(intent, s.token(t, "alice")), 200, "description", "Invoice <123> ☕")
@@ -110,7 +111,7 @@ func TestOrchestratorLedgerPostgres(t *testing.T) {
 		if err := json.Unmarshal(history(), &rows); err != nil {
 			t.Fatal(err)
 		}
-		if len(rows) != 1 || len(rows[0]) != 6 || rows[0]["transaction_id"] != tx || rows[0]["target_iban"] != "DE1100002002" || rows[0]["amount"] != 12.30 || rows[0]["status"] != "APPROVED" || rows[0]["timestamp"] == "" || rows[0]["description"] != "Invoice <123> ☕" {
+		if len(rows) != 1 || len(rows[0]) != 8 || rows[0]["transaction_id"] != tx || rows[0]["counterparty_iban"] != "DE1100002002" || rows[0]["amount"] != 12.30 || rows[0]["status"] != "APPROVED" || rows[0]["timestamp"] == "" || rows[0]["description"] != "Invoice <123> ☕" {
 			t.Fatalf("nonempty history contract changed: %v", rows)
 		}
 		s.balances(t, "987.70", "0.00")
@@ -151,6 +152,35 @@ func TestOrchestratorLedgerPostgres(t *testing.T) {
 			s.unchanged(t, before)
 		})
 	}
+	t.Run("beneficiary_verification_and_settlement_revalidation", func(t *testing.T) {
+		s.reset(t, "1000.00")
+		jwt := s.token(t, "alice")
+		for _, tc := range []struct{ name, status string }{{"Mario Rossi", "MATCH"}, {"Wrong", "NO_MATCH"}} {
+			body := fmt.Sprintf(`{"source_account":"SOURCE","target_account":"IT7900001001","beneficiary_name":%q}`, tc.name)
+			result := s.request("POST", "/api/v1/beneficiaries/verify", body, jwt)
+			expect(t, result, 200, "status", tc.status)
+			if len(result.body) != 1 {
+				t.Fatal("verification disclosed extra data")
+			}
+		}
+		wrong := strings.Replace(s.intent(s.id(), "12.30", false), "Mario Rossi", "Wrong", 1)
+		expect(t, s.post(wrong, jwt), 422, "rejection_code", "BENEFICIARY_NO_MATCH")
+		s.assertCalls(t, 1, 0, 0, 0)
+		id := s.id()
+		pending := s.pending(t, s.intent(id, "12.30", false), jwt)
+		s.exec(t, `UPDATE intermesh_accounts SET holder_name='Changed' WHERE account_id='DESTINATION'`)
+		pending.plan.finish()
+		select {
+		case <-pending.done:
+			expect(t, pending.result, 422, "status", "SETTLEMENT_REJECTED")
+		case <-time.After(15 * time.Second):
+			t.Fatal("settlement timeout")
+		}
+		s.transaction(t, id, "FAILED", "12.30", "", false)
+		s.balances(t, "1000.00", "0.00")
+		s.assertCalls(t, 2, 1, 0, 1)
+		expect(t, s.recover(id, jwt), 200, "transaction_state", "FAILED")
+	})
 	if s.jwks.Load() == 0 {
 		t.Fatal("Quarkus never fetched the synthetic JWKS")
 	}
@@ -277,7 +307,7 @@ func startStack(t *testing.T, jar string) *stack {
 func (s *stack) token(t *testing.T, owner string) string {
 	t.Helper()
 	now := time.Now().Unix()
-	payload, err := json.Marshal(map[string]any{"iss": s.issuer, "sub": "synthetic-" + owner,
+	payload, err := json.Marshal(map[string]any{"iss": s.issuer, "sub": fmt.Sprintf("synthetic-%s-%d", owner, s.scenario.Load()),
 		"preferred_username": owner, "iat": now, "exp": now + 300})
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +324,7 @@ func (s *stack) token(t *testing.T, owner string) string {
 func (s *stack) id() string { return fmt.Sprintf("00000000-0000-4000-8000-%012x", s.serial.Add(1)) }
 
 func (s *stack) intent(id, amount string, approval bool) string {
-	return fmt.Sprintf(`{"transfer_request_id":%q,"source_account":"SOURCE","target_account":"TEST-DESTINATION","amount":%s,"allowDuplicatePendingTransfer":%t}`, id, amount, approval)
+	return fmt.Sprintf(`{"transfer_request_id":%q,"source_account":"SOURCE","target_account":"IT7900001001","beneficiary_name":"Mario Rossi","amount":%s,"allowDuplicatePendingTransfer":%t}`, id, amount, approval)
 }
 
 func (s *stack) request(method, path, body, token string) reply {
@@ -396,9 +426,10 @@ func (s *stack) exec(t *testing.T, query string, args ...any) {
 
 func (s *stack) reset(t *testing.T, balance string) {
 	t.Helper()
+	s.scenario.Add(1)
 	s.exec(t, `TRUNCATE intermesh_transactions,intermesh_transfer_requests,intermesh_accounts CASCADE`)
 	s.exec(t, `INSERT INTO intermesh_accounts (account_id,user_id,iban,holder_name,balance)
-		VALUES ('SOURCE','alice','SYNTHETIC-A','Synthetic Alice',$1),('OTHER','bob','SYNTHETIC-B','Synthetic Bob',1000.00)`, balance)
+		VALUES ('SOURCE','alice','IT5400003003','Alice',$1),('OTHER','bob','DE1100002002','Mario Rossi',1000.00),('DESTINATION','bob','IT7900001001','Mario Rossi',0)`, balance)
 	s.mu.Lock()
 	s.calls = make(map[string]int)
 	s.mu.Unlock()
@@ -414,14 +445,19 @@ func (s *stack) balances(t *testing.T, balance, frozen string) {
 	if err := s.db.QueryRow(`SELECT balance::text FROM intermesh_accounts WHERE account_id='OTHER'`).Scan(&other); err != nil {
 		t.Fatal(err)
 	}
-	if b != balance || f != frozen || other != "1000.00" {
+	var recipientExact bool
+	if err := s.db.QueryRow(`SELECT (SELECT sum(balance) FROM intermesh_accounts WHERE account_id IN ('OTHER','DESTINATION')) =
+  1000 + COALESCE((SELECT sum(amount) FROM intermesh_transactions WHERE status='APPROVED'),0)`).Scan(&recipientExact); err != nil {
+		t.Fatal(err)
+	}
+	if b != balance || f != frozen || !recipientExact {
 		t.Fatalf("unexpected source balance/frozen or destination balance: %s/%s/%s", b, f, other)
 	}
 }
 
 func (s *stack) transaction(t *testing.T, id, state, amount, parent string, duplicate bool, expectedDestination ...string) string {
 	t.Helper()
-	target := "TEST-DESTINATION"
+	target := "IT7900001001"
 	if len(expectedDestination) != 0 {
 		target = expectedDestination[0]
 	}
@@ -433,7 +469,7 @@ func (s *stack) transaction(t *testing.T, id, state, amount, parent string, dupl
 		WHERE transfer_request_id=$1`, id).Scan(&tx, &gotState, &gotAmount, &gotParent, &approved, &decision, &issuer, &subject, &source, &destination); err != nil {
 		t.Fatal(err)
 	}
-	if len(tx) != 42 || !strings.HasPrefix(tx, "TX-IM-") || gotState != state || gotAmount != amount || gotParent != parent || approved != duplicate || decision != "ADMITTED" || issuer != s.issuer || subject != "synthetic-alice" || source != "SOURCE" || destination != target {
+	if len(tx) != 42 || !strings.HasPrefix(tx, "TX-IM-") || gotState != state || gotAmount != amount || gotParent != parent || approved != duplicate || decision != "ADMITTED" || issuer != s.issuer || subject != fmt.Sprintf("synthetic-alice-%d", s.scenario.Load()) || source != "SOURCE" || destination != target {
 		t.Fatalf("invalid persisted transaction association/state for request %s", id)
 	}
 	return tx

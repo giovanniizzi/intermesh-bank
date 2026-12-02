@@ -1,0 +1,74 @@
+{
+  "valid": [
+    {
+      "input": "  Mario\u00a0 Rossi  ",
+      "normalized": "Mario Rossi"
+    },
+    {
+      "input": "\u0130pek \u00d6zt\u00fcrk",
+      "normalized": "\u0130pek \u00d6zt\u00fcrk"
+    },
+    {
+      "input": "e\u0301",
+      "normalized": "e\u0301"
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "normalized": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "input": "Mario                                                                                                                                                                                                        Rossi",
+      "normalized": "Mario Rossi"
+    }
+  ],
+  "invalid": [
+    null,
+    true,
+    23,
+    {},
+    [],
+    "",
+    "   ",
+    "A\nB",
+    "A\u0085B",
+    "A\u2028B",
+    "\u2029A",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "matches": [
+    [
+      "Mario Rossi",
+      "mARIO rOSSI"
+    ],
+    [
+      "\u03a3",
+      "\u03c2"
+    ],
+    [
+      "K",
+      "\u212a"
+    ],
+    [
+      "S",
+      "\u017f"
+    ]
+  ],
+  "different": [
+    [
+      "\u00df",
+      "ss"
+    ],
+    [
+      "\u00e9",
+      "e\u0301"
+    ],
+    [
+      "I",
+      "\u0131"
+    ],
+    [
+      "\u0130",
+      "i"
+    ]
+  ]
+}

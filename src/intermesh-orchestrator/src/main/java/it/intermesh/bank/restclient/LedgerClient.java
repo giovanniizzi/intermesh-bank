@@ -25,6 +25,13 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 public interface LedgerClient {
 
     @POST
+    @Path("/beneficiaries/verify")
+    Response verifyBeneficiary(java.util.Map<String,String> request,
+            @HeaderParam("X-Intermesh-Issuer") String issuer,
+            @HeaderParam("X-Intermesh-Subject") String subject,
+            @HeaderParam("X-Intermesh-Owner-Key") String ownerKey);
+
+    @POST
     @Path("/freeze")
     Response freezeFunds(LedgerTransactionRequestDTO request,
             @HeaderParam("X-Intermesh-Issuer") String issuer,

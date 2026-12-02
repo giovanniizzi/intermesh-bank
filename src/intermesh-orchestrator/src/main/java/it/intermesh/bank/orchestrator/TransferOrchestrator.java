@@ -1,6 +1,8 @@
 package it.intermesh.bank.orchestrator;
 
 import it.intermesh.bank.dto.request.TransferRequestDTO;
+import it.intermesh.bank.dto.request.BeneficiaryVerificationRequestDTO;
+import it.intermesh.bank.validation.BeneficiaryNames;
 import it.intermesh.bank.dto.response.LedgerTransferResponseDTO;
 import it.intermesh.bank.dto.response.LedgerAdmissionResponseDTO;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -87,6 +89,11 @@ public class TransferOrchestrator {
                     .entity(Map.of("error", "Invalid destination account")).build();
         }
 
+        try {
+            BeneficiaryNames.normalize(transferRequestDTO.getBeneficiary_name());
+        } catch (IllegalArgumentException e) {
+            return Response.status(400).entity(Map.of("error", "Invalid beneficiary name")).build();
+        }
         BigDecimal amount = MonetaryAmounts.require(transferRequestDTO.getAmount(), false);
 
         try {
@@ -117,7 +124,7 @@ public class TransferOrchestrator {
 
         LedgerTransactionRequestDTO ledgerTxRequest = new LedgerTransactionRequestDTO(
             requestId, sourceAccount, targetAccount, amount,
-            transferRequestDTO.isAllowDuplicatePendingTransfer(), transferRequestDTO.getDescription()
+            transferRequestDTO.isAllowDuplicatePendingTransfer(), transferRequestDTO.getDescription(), transferRequestDTO.getBeneficiary_name()
         );
 
         final String frozenTransactionId;
@@ -131,7 +138,10 @@ public class TransferOrchestrator {
             try {
                 acknowledgment = readAdmission(ledgerResp);
                 acknowledgment.validate(requestId, false, status, transferRequestDTO.isAllowDuplicatePendingTransfer());
-                if (!transferRequestDTO.getDescription().equals(acknowledgment.description())) throw new IllegalArgumentException("Description mismatch");
+                if (!transferRequestDTO.getDescription().equals(acknowledgment.description())
+                        || (acknowledgment.isNew() && !transferRequestDTO.getBeneficiary_name().equals(acknowledgment.beneficiaryName()))) {
+                    throw new IllegalArgumentException("Transfer intent mismatch");
+                }
             } catch (Exception e) {
                 // Intent conflicts have an error envelope rather than a persisted admission.
                 if (status == 409) return ledgerFailure(ledgerResp, false);
@@ -172,7 +182,21 @@ public class TransferOrchestrator {
 
         LedgerTransferResponseDTO commitResp = null;
         String commitFailure = "Ledger commit outcome was not confirmed.";
-        try (Response response = ledgerClient.commitTransaction(finalization)) {
+        try (Response response = commit(finalization)) {
+            if (response.getStatus() == 422) {
+                try {
+                    var rejected = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                        .readTree(response.readEntity(String.class));
+                    if ("SETTLEMENT_REJECTED".equals(rejected.path("status").asText())
+                            && frozenTransactionId.equals(rejected.path("transaction_id").asText())
+                            && "FAILED".equals(rejected.path("transaction_state").asText())) {
+                        return Response.status(422).entity(Map.of("status","SETTLEMENT_REJECTED",
+                            "transaction_id",frozenTransactionId,"transaction_state","FAILED",
+                            "reason","Settlement validation failed; Ledger acknowledged release of the reservation. Check the saved request status.")).build();
+                    }
+                } catch (Exception ignored) { /* An unusable response cannot confirm settlement. */ }
+            }
             if (response.getStatus() == Response.Status.OK.getStatusCode()) {
                 commitFailure = "Ledger commit acknowledgment was invalid; financial outcome was not confirmed.";
                 try {
@@ -238,6 +262,79 @@ public class TransferOrchestrator {
         }
     }
 
+    private Response commit(LedgerFinalizationRequestDTO request) {
+        try {
+            return ledgerClient.commitTransaction(request);
+        } catch (WebApplicationException e) {
+            return e.getResponse();
+        }
+    }
+
+    @POST
+    @Path("/beneficiaries/verify")
+    @Authenticated
+    public Response verifyBeneficiary(BeneficiaryVerificationRequestDTO request) {
+        routingContext.response().putHeader("Cache-Control", "no-store");
+        BankingIdentity identity = sessionGuard.requireIdentity();
+        String source = request == null ? null : request.getSource_account();
+        String destination = request == null ? null : request.getTarget_account();
+        String name;
+        try {
+            name = BeneficiaryNames.normalize(request.getBeneficiary_name());
+            if (source == null || !source.matches("[^\\s\\p{Cntrl}]{1,50}")
+                    || destination == null || !destination.matches("[A-Z]{2}[0-9]{10}")) {
+                throw new IllegalArgumentException();
+            }
+        } catch (Exception e) {
+            return Response.status(400).entity(Map.of("error", "Invalid verification request")).build();
+        }
+        try {
+            LedgerAccountResponseDTO account = ledgerClient.getAccountBalance(source);
+            if (account == null || !source.equals(account.getAccount_id())
+                    || account.getUser_id() == null || account.getUser_id().isBlank()) {
+                throw new ProcessingException("Invalid Ledger verification response");
+            }
+            if (!identity.ownerKey().equals(account.getUser_id())) {
+                return Response.status(403).entity(Map.of("error", "Access denied")).build();
+            }
+            Response upstream;
+            try {
+                upstream = ledgerClient.verifyBeneficiary(Map.of("account_id", source,
+                        "target_account", destination, "beneficiary_name", name),
+                        identity.issuer(), identity.subject(), identity.ownerKey());
+            } catch (WebApplicationException e) {
+                upstream = e.getResponse();
+            }
+            try (Response response = upstream) {
+                if (response.getStatus() == 429) {
+                    return Response.status(429).entity(Map.of("status", "UNAVAILABLE", "reason", "RATE_LIMITED")).build();
+                }
+                if (response.getStatus() != 200) throw new ProcessingException("Invalid Ledger verification response");
+                var body = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                        .readTree(response.readEntity(String.class));
+                String status = body.path("status").asText();
+                if (("MATCH".equals(status) || "NO_MATCH".equals(status)) && body.size() == 1) {
+                    return Response.ok(Map.of("status", status)).build();
+                }
+                if ("UNAVAILABLE".equals(status) && "DESTINATION_UNAVAILABLE".equals(body.path("reason").asText())
+                        && body.size() == 2) {
+                    return Response.ok(Map.of("status", status, "reason", "DESTINATION_UNAVAILABLE")).build();
+                }
+                throw new ProcessingException("Invalid Ledger verification response");
+            }
+        } catch (WebApplicationException e) {
+            try (Response response = e.getResponse()) {
+                if (response.getStatus() == 404) {
+                    return Response.status(404).entity(Map.of("error", "Account not found")).build();
+                }
+            }
+        } catch (Exception ignored) {
+            // Never disclose account-holder data or upstream payloads.
+        }
+        return Response.status(503).entity(Map.of("status", "UNAVAILABLE", "reason", "TEMPORARY_FAILURE")).build();
+    }
+
     private Response admit(LedgerTransactionRequestDTO request, BankingIdentity identity) {
         try {
             return ledgerClient.freezeFunds(request, identity.issuer(), identity.subject(), identity.ownerKey());
@@ -262,6 +359,8 @@ public class TransferOrchestrator {
                     .readTree(response.readEntity(String.class));
             String code = error.path("code").asText("");
             String message = switch (code) {
+                case "INVALID_TRANSFER_REQUEST" -> response.getStatus() == 400 ? "Invalid transfer request." : null;
+                case "VERIFICATION_RATE_LIMITED" -> response.getStatus() == 429 ? "Verification temporarily limited; try again later." : null;
                 case "REQUEST_INTENT_CONFLICT" -> response.getStatus() == 409 && !recovery
                         ? "Transfer request intent does not match." : null;
                 case "TRANSFER_REQUEST_NOT_FOUND" -> response.getStatus() == 404

@@ -3,7 +3,9 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"intermesh-ledger/internal/repository"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -62,4 +64,12 @@ func decodeAcknowledgment(t *testing.T, body []byte) string {
 		t.Fatalf("invalid acknowledgment: %s (%v)", body, err)
 	}
 	return ack.ID
+}
+
+func TestUnknownDatabaseFinalizationAcknowledgmentIsNotReportedAsDefiniteFailure(t *testing.T) {
+	response := httptest.NewRecorder()
+	finalizationError(response, repository.ErrTransactionCommitUnknown)
+	if response.Code != 504 || !strings.Contains(response.Body.String(), "not confirmed") {
+		t.Fatal(response.Code, response.Body.String())
+	}
 }

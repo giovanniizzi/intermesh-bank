@@ -1,6 +1,7 @@
 package dto
 
 import (
+	"intermesh-ledger/internal/iban"
 	"regexp"
 	"strings"
 	"unicode"
@@ -32,14 +33,24 @@ type TransferIntent struct {
 	RequestID                     TransferRequestID
 	SourceAccountID               string
 	Destination                   string
+	BeneficiaryName               string
 	Description                   string
 	Amount                        Amount
 	AllowDuplicatePendingTransfer bool
 }
 
 func (i TransferIntent) Valid() bool {
-	return i.RequestID.Valid() && validReferenceID(i.SourceAccountID) &&
-		validAdmissionText(i.Destination, 34) && i.Amount.Valid(false) && ValidDescription(i.Description)
+	return i.RequestID.Valid() && i.ValidBeneficiary() && i.Amount.Valid(false) && ValidDescription(i.Description)
+}
+
+func (i TransferIntent) ValidBeneficiary() bool {
+	return validReferenceID(i.SourceAccountID) && iban.Valid(i.Destination) &&
+		iban.Normalize(i.Destination) == i.Destination && validBeneficiary(i.BeneficiaryName)
+}
+
+func validBeneficiary(value string) bool {
+	normalized, err := NormalizeBeneficiary(value)
+	return err == nil && normalized == value
 }
 
 func validAdmissionText(value string, maximum int) bool {
@@ -63,12 +74,15 @@ const (
 	ActiveCycleBlocked           TransferRejectionCode = "ACTIVE_CYCLE_BLOCKED"
 	ActiveCycleConflict          TransferRejectionCode = "ACTIVE_CYCLE_CONFLICT"
 	InsufficientFunds            TransferRejectionCode = "INSUFFICIENT_FUNDS"
+	DestinationUnavailable       TransferRejectionCode = "DESTINATION_UNAVAILABLE"
+	BeneficiaryNoMatch           TransferRejectionCode = "BENEFICIARY_NO_MATCH"
+	SelfTransferNotAllowed       TransferRejectionCode = "SELF_TRANSFER_NOT_ALLOWED"
 )
 
 func (c TransferRejectionCode) Valid() bool {
 	switch c {
 	case DuplicateApprovalRequired, DuplicateApprovalNotEligible, DuplicateExceptionUsed,
-		ActiveCycleBlocked, ActiveCycleConflict, InsufficientFunds:
+		ActiveCycleBlocked, ActiveCycleConflict, InsufficientFunds, DestinationUnavailable, BeneficiaryNoMatch, SelfTransferNotAllowed:
 		return true
 	}
 	return false
@@ -76,6 +90,7 @@ func (c TransferRejectionCode) Valid() bool {
 
 type TransferAdmissionResult struct {
 	RequestID                TransferRequestID
+	BeneficiaryName          string
 	Description              string
 	Decision                 AdmissionDecision
 	RejectionCode            TransferRejectionCode

@@ -1,5 +1,5 @@
 import Keycloak from './libs/keycloak.js';
-import { TransferRequests, describeIntent, userScope, exactAmount, normalizeDescription } from './transfer-requests.js';
+import { TransferRequests, describeIntent, userScope, exactAmount, normalizeDescription, normalizeBeneficiary } from './transfer-requests.js';
 import { validateIban, formatIban } from './iban.js';
 
 // --- MODULE-LEVEL VARIABLES ---
@@ -22,6 +22,9 @@ let accountState = 'loading';
 let onboardingBusy = false;
 let historyLoaded = false;
 let transferReview = null;
+let beneficiaryVerification = null;
+let verificationGeneration = 0;
+let verificationBusy = false;
 const appState = {
     view: 'dashboard', account: null, transactions: null, copyingIban: false,
     historyMessage: 'Load or open an account to view its transactions.'
@@ -183,10 +186,10 @@ function renderDashboardActivity() {
         const item = document.createElement('li');
         const description = document.createElement('div');
         const details = document.createElement('div');
-        description.append(textElement('span', transaction.target_iban),
+        description.append(textElement('span', transaction.counterparty_iban),
             textElement('small', transaction.description || 'No description'),
             textElement('small', formatTimestamp(transaction.timestamp)));
-        details.append(outgoingAmount(transaction.amount), transactionStatus(transaction.status));
+        details.append(transactionAmount(transaction), transactionStatus(transaction.status));
         item.append(description, details);
         list.append(item);
     }
@@ -392,6 +395,7 @@ function setupEventListeners() {
     });
     setupNavigation();
     document.getElementById('copyIban').addEventListener('click', copyIban);
+    document.getElementById('verifyBeneficiary').addEventListener('click', verifyBeneficiary);
     const reviewDialog = document.getElementById('transferReview');
     document.getElementById('editTransfer').addEventListener('click', closeTransferReview);
     reviewDialog.addEventListener('close', () => {
@@ -404,7 +408,7 @@ function setupEventListeners() {
     document.getElementById('confirmTransfer').addEventListener('click', () => {
         const review = transferReview;
         if (!review || !reviewDialog.open || !isCurrentRequest(review.context) || authenticationBlocked
-                || transferRequests?.busy || transferRequests?.active) return;
+                || transferRequests?.busy || transferRequests?.active || !beneficiaryMatchesForm()) return;
         closeTransferReview();
         runTransferAction(async requests => {
             const intent = requests.create(review.payload);
@@ -416,10 +420,12 @@ function setupEventListeners() {
         const userID = keycloak.tokenParsed?.preferred_username;
         if (!authenticationBlocked && userID) checkExistingAccount(userID);
     });
-    for (const id of ['sourceAccount', 'targetAccount', 'transferAmount', 'transferDescription']) {
+    for (const id of ['sourceAccount', 'targetAccount', 'beneficiaryName', 'transferAmount', 'transferDescription']) {
         document.getElementById(id).addEventListener('input', () => {
             document.getElementById(id).removeAttribute('aria-invalid');
             document.getElementById(id + 'Error').hidden = true;
+            invalidateBeneficiary();
+            renderTransferState();
             closeTransferReview();
             showTransferError('');
         });
@@ -506,6 +512,8 @@ function setupEventListeners() {
             document.getElementById('targetAccount').value = '';
             document.getElementById('transferAmount').value = '';
             document.getElementById('transferDescription').value = '';
+            document.getElementById('beneficiaryName').value = '';
+            invalidateBeneficiary();
         });
     });
     document.getElementById('checkTransfer').addEventListener('click', () => {
@@ -617,6 +625,7 @@ function initializeTransfers() {
 function suspendTransferView() {
     authenticationGeneration++;
     closeTransferReview();
+    invalidateBeneficiary();
     transferRequests?.detach();
     transferRequests = null;
     transferLoadError = false;
@@ -632,6 +641,7 @@ function suspendTransferView() {
     document.getElementById('targetAccount').value = '';
     document.getElementById('transferAmount').value = '';
     document.getElementById('transferDescription').value = '';
+    document.getElementById('beneficiaryName').value = '';
     onboardingTarget.textContent = '';
     onboardingTarget.classList.add('hidden');
     document.getElementById('ibanCopyStatus').textContent = '';
@@ -676,7 +686,7 @@ function renderTransferState() {
     saved.value = active?.transfer_request_id || '';
     saved.disabled = unavailable || !requests;
     recovery.hidden = !(requests?.intents.length || transferLoadError || authenticationBlocked);
-    details.textContent = active ? `Request: ${active.transfer_request_id}\nSource: ${active.source_account}\nDestination: ${active.target_account}\nAmount: €${active.amount}\nDescription: ${active.description || 'Not provided'}\nDuplicate approval: ${active.allowDuplicatePendingTransfer ? 'yes' : 'no'}`
+    details.textContent = active ? `Request: ${active.transfer_request_id}\nSource: ${active.source_account}\nDestination: ${active.target_account}\nBeneficiary: ${active.beneficiary_name}\nAmount: €${active.amount}\nDescription: ${active.description || 'Not provided'}\nDuplicate approval: ${active.allowDuplicatePendingTransfer ? 'yes' : 'no'}`
         + (active.transaction_id ? `\nTransaction: ${active.transaction_id}` : '')
         + (active.confirmation_request_id ? `\nSeparate duplicate request: ${active.confirmation_request_id}` : '') : '';
     status.textContent = transferLoadError
@@ -684,7 +694,7 @@ function renderTransferState() {
         : active ? (busy ? 'Checking your transfer. The saved request and transfer details are unchanged. ' : '') + describeIntent(active)
         : 'Saved requests are retained. Start a new transfer only if you intend to request another payment.';
     if (authenticationBlocked && !sessionEnded) status.textContent = AUTHENTICATION_PAUSED + '\n' + status.textContent;
-    for (const id of ['sourceAccount', 'targetAccount', 'transferAmount', 'transferDescription']) {
+    for (const id of ['sourceAccount', 'targetAccount', 'beneficiaryName', 'transferAmount', 'transferDescription']) {
         document.getElementById(id).readOnly = Boolean(active) || unavailable || !requests;
     }
     if (active) {
@@ -692,7 +702,9 @@ function renderTransferState() {
         document.getElementById('targetAccount').value = active.target_account;
         document.getElementById('transferAmount').value = active.amount;
         document.getElementById('transferDescription').value = active.description;
+        document.getElementById('beneficiaryName').value = active.beneficiary_name;
     }
+    document.getElementById('verifyBeneficiary').disabled = !requests || unavailable || Boolean(active) || verificationBusy;
     document.getElementById('btnTransfer').disabled = !requests || unavailable || Boolean(active) || requests.storageFailed;
     document.getElementById('btnTransfer').textContent = busy ? 'Processing…' : 'Review transfer';
     const lifecycle = document.getElementById('transferLifecycle');
@@ -728,7 +740,10 @@ async function runTransferAction(action) {
     finally {
         if (requests === transferRequests && requests.isCurrent()) {
             renderTransferState();
-            if (!authenticationBlocked && activeAccountID) fetchLedgerHistory(activeAccountID);
+            if (!authenticationBlocked && activeAccountID) {
+                fetchLedgerHistory(activeAccountID);
+                refreshAccountSnapshot();
+            }
         }
     }
 }
@@ -764,6 +779,7 @@ function reviewTransfer() {
             return value;
         }],
         ['targetAccount', 'target_account', validateIban],
+        ['beneficiaryName', 'beneficiary_name', normalizeBeneficiary],
         ['transferDescription', 'description', normalizeDescription],
         ['transferAmount', 'amount', value => {
             if (!/^[0-9]+(?:\.[0-9]{1,2})?$/.test(value.trim())) {
@@ -788,11 +804,17 @@ function reviewTransfer() {
         }
     }
     if (invalid) { invalid.focus(); return; }
+    if (!beneficiaryMatchesForm()) {
+        showTransferError('Verify the beneficiary before confirming.');
+        document.getElementById('verifyBeneficiary').focus();
+        return;
+    }
     document.getElementById('targetAccount').value = payload.target_account;
+    beneficiaryVerification.fingerprint = beneficiaryFingerprint();
     const details = document.getElementById('transferReviewDetails');
     details.replaceChildren();
     for (const [label, value] of [['From account', payload.source_account],
-        ['Recipient IBAN', formatIban(payload.target_account)], ['Amount', transferMoney(payload.amount)],
+        ['Recipient IBAN', formatIban(payload.target_account)], ['Beneficiary name', payload.beneficiary_name], ['Amount', transferMoney(payload.amount)],
         ['Description', payload.description || 'Not provided']]) {
         const item = document.createElement('div');
         item.append(textElement('dt', label), textElement('dd', value));
@@ -816,12 +838,14 @@ function formatMoney(value) {
     return Number.isFinite(value) ? new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR' }).format(value) : 'Unavailable';
 }
 
-// Direction describes the source-account history; status describes its outcome.
-function outgoingAmount(value) {
-    const valid = Number.isFinite(value) && value > 0;
-    const element = textElement('strong', valid ? '−' + formatMoney(value) : 'Unavailable');
-    element.className = 'outgoing-amount';
-    if (valid) element.setAttribute('aria-label', 'Outgoing ' + formatMoney(value));
+// Incoming entries are only meaningful after successful settlement.
+function transactionAmount(transaction) {
+    const incoming = transaction.direction === 'INCOMING' && transaction.status === 'APPROVED';
+    const outgoing = transaction.direction === 'OUTGOING';
+    const valid = Number.isFinite(transaction.amount) && transaction.amount > 0 && (incoming || outgoing);
+    const element = textElement('strong', valid ? (incoming ? '+' : '−') + formatMoney(transaction.amount) : 'Unavailable');
+    element.className = incoming ? 'incoming-amount' : 'outgoing-amount';
+    if (valid) element.setAttribute('aria-label', (incoming ? 'Incoming ' : 'Outgoing ') + formatMoney(transaction.amount));
     return element;
 }
 
@@ -860,12 +884,12 @@ function renderHistoryTable(transactions) {
     document.getElementById('tableHelp').hidden = false;
     for (const tx of transactions) {
         const row = document.createElement('tr');
-        const fields = [['strong', tx.transaction_id], ['code', formatIban(tx.target_iban)],
+        const fields = [['strong', tx.transaction_id], ['code', formatIban(tx.counterparty_iban)],
             ['p', tx.description || 'No description'], ['strong', tx.amount], ['span', tx.status], ['small', formatTimestamp(tx.timestamp)]];
         for (const [index, [tag, text]] of fields.entries()) {
             const cell = document.createElement('td');
             const content = tag === 'span' ? transactionStatus(text)
-                : index === 3 ? outgoingAmount(text) : textElement(tag, text);
+                : index === 3 ? transactionAmount(tx) : textElement(tag, text);
             if (index === 2) cell.className = 'description-cell';
             if (index === 3) cell.className = 'amount-cell';
             cell.append(content);
@@ -889,4 +913,78 @@ function showToast(message, type) {
     toast.className = `toast ${type}`;
     toast.classList.remove('hidden');
     setTimeout(() => { toast.classList.add('hidden'); }, 5000);
+}
+
+function beneficiaryFingerprint() {
+    return JSON.stringify(['sourceAccount', 'targetAccount', 'beneficiaryName', 'transferAmount', 'transferDescription']
+        .map(id => document.getElementById(id).value));
+}
+
+function beneficiaryMatchesForm() {
+    return beneficiaryVerification?.status === 'MATCH' && beneficiaryVerification.fingerprint === beneficiaryFingerprint()
+        && isCurrentRequest(beneficiaryVerification.context) && !authenticationBlocked;
+}
+
+function invalidateBeneficiary() {
+    verificationGeneration++;
+    verificationBusy = false;
+    beneficiaryVerification = null;
+    const status = document.getElementById('beneficiaryStatus');
+    status.textContent = 'Verify the recipient before reviewing your transfer.';
+    status.className = '';
+}
+
+async function verifyBeneficiary() {
+    if (authenticationBlocked || verificationBusy || !transferRequests?.isCurrent() || transferRequests.busy || transferRequests.active) return;
+    let target, name;
+    try {
+        target = validateIban(document.getElementById('targetAccount').value);
+        name = normalizeBeneficiary(document.getElementById('beneficiaryName').value);
+    } catch (error) { showTransferError(error.message); return; }
+    const context = requestContext(), generation = ++verificationGeneration;
+    const fingerprint = beneficiaryFingerprint();
+    beneficiaryVerification = null;
+    verificationBusy = true;
+    const status = document.getElementById('beneficiaryStatus');
+    status.textContent = 'Checking beneficiary…';
+    renderTransferState();
+    try {
+        const response = await authenticatedFetch(`${GATEWAY_URL}/api/v1/beneficiaries/verify`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source_account: sourceAccountInput.value, target_account: target, beneficiary_name: name })
+        }, context);
+        const result = await response.json();
+        if (generation !== verificationGeneration || !isCurrentRequest(context) || fingerprint !== beneficiaryFingerprint()) return;
+        if (!response.ok || !['MATCH', 'NO_MATCH', 'UNAVAILABLE'].includes(result?.status)) throw new Error();
+        beneficiaryVerification = { status: result.status, fingerprint, context };
+        status.textContent = result.status === 'MATCH' ? 'Beneficiary verified.' : result.status === 'NO_MATCH'
+            ? 'The name does not match this account. Check the recipient details.' : 'The recipient could not be verified. Check the details or try later.';
+        status.className = result.status === 'MATCH' ? 'beneficiary-match' : 'form-error';
+    } catch {
+        if (generation === verificationGeneration && isCurrentRequest(context)) {
+            status.textContent = 'Verification is unavailable. Try again later.';
+            status.className = 'form-error';
+        }
+    } finally {
+        if (generation === verificationGeneration) {
+            verificationBusy = false;
+            renderTransferState();
+        }
+    }
+}
+
+async function refreshAccountSnapshot() {
+    const context = requestContext(), id = activeAccountID;
+    try {
+        const response = await authenticatedFetch(`${GATEWAY_URL}/api/v1/accounts/${encodeURIComponent(keycloak.tokenParsed.preferred_username)}`, {}, context);
+        if (!response.ok) return;
+        const account = await response.json();
+        if (isCurrentRequest(context) && activeAccountID === id && account?.account_id === id && Number.isFinite(account.balance)) {
+            appState.account = account;
+            if (onboardingTarget.children[0]) {
+                onboardingTarget.replaceChildren(accountBalancePanel(account), ...Array.from(onboardingTarget.children).slice(1));
+            }
+            renderDashboardAccount('ready', '');
+        }
+    } catch { /* The displayed balance remains a labelled snapshot. */ }
 }

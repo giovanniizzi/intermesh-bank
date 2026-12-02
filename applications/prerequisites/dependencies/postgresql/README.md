@@ -68,20 +68,58 @@ the three seeds are `IT7900001001`, `DE1100002002` and `IT5400003003`, with unch
 account IDs, owners and starting balances. Deploy the matching Ledger and UI
 with a clean demo initialization; existing rows are not automatically converted.
 
-Recipient IBAN format checks run in the frontend. The transfer API preserves its
-opaque destination-string contract. Server-side recipient validation would need
-explicit compatibility handling for existing requests and is a separate enhancement.
-There is no recipient-account lookup or recipient settlement: freeze reduces the
-source's available balance and increases frozen funds; commit consumes those frozen
-funds and marks that transaction APPROVED; unfreeze restores its source funds and
-marks it FAILED. A workflow timeout does not prove either outcome. Status recovery
-reads persisted state without continuing a transfer; retrying a recorded request
-does not rerun Fraud Analytics or complete a PENDING transfer.
+## Internal transfers
 
-Transfer descriptions are optional, single-line text limited to 140 Unicode code
-points after trimming Unicode whitespace. Internal text is preserved. Descriptions
-are stored once on transfer requests and included in same-request intent checks;
-they do not change the source/destination/amount pending-duplicate comparison.
-History shows source-account outgoing activity with its recorded status; it does
-not represent recipient credits. Deploy all three applications together after a
-clean initialization, with writers stopped and no in-flight transfers.
+Transfers require a valid Intermesh Bank IBAN and a beneficiary name matching the
+recipient account's stored `holder_name`. Names contain 1–100 Unicode code points,
+with whitespace trimmed and collapsed. Ledger compares them with Unicode simple
+case folding, without NFC normalization, accent removal or fuzzy matching. For
+example, `ß` and `ss` differ. Account-holder labels are demo data, not verified legal
+identities. Verification never returns the stored name.
+
+The UI requires MATCH from the authenticated verification endpoint before review
+and confirmation. Ledger validates the beneficiary again during admission and
+settlement. Verification and first-time admissions share a budget of 20 checks per
+minute per `(iss, sub)` per Ledger instance, with at most 4,096 active subjects.
+This bounds local abuse; it is **not a global multicluster rate limit**. Replicas,
+restarts and routing can increase the effective allowance. Replay and recovery do
+not consume this budget.
+
+Freeze moves the amount from available to reserved funds and records a fixed
+recipient account. Commit atomically consumes that reservation, credits the
+recipient and marks the same transaction APPROVED with `settled_at`. Compensation
+restores only a PENDING source reservation and marks it FAILED. A changed
+beneficiary, changed recipient IBAN or insufficient recipient capacity at settlement
+atomically releases the reservation and marks it FAILED. Infrastructure failures
+roll back the entire SQL operation; a lost commit response leaves the outcome
+unconfirmed until recovery. Terminal transactions cannot be finalized again.
+
+All money-changing paths lock participating accounts in account-ID order before
+locking the financial transaction. No locks span Fraud Analytics or other HTTP
+calls. The available-plus-reserved balance limit preserves capacity to refund a
+reservation even after receiving other transfers. Transfers to the same account
+are rejected; different accounts of the same owner are supported. External
+recipient accounts are unsupported.
+
+Each transfer has one authoritative transaction row. History exposes
+`transaction_id`, `direction`, `counterparty_iban`, `description`, positive `amount`,
+`status`, `timestamp` and nullable `settled_at`. Senders see OUTGOING activity for all
+states. Recipients see only APPROVED INCOMING activity, dated at settlement, with
+the source IBAN as counterparty. Outgoing `timestamp` records admission; incoming
+`timestamp` records settlement. `settled_at` is present for every APPROVED row.
+Outgoing history retains the requested recipient
+IBAN. Descriptions are stored once on transfer requests. Source account metadata
+is read when history is queried; it is not a historical snapshot of an account's
+previous IBAN.
+
+Descriptions remain optional single-line text limited to 140 Unicode code points
+after Unicode trimming. Same-request intent checks include description and the
+submitted normalized beneficiary name; beneficiary comparison uses the same
+simple-fold rule. Duplicate-pending detection remains source/destination/amount
+based. Replay never reruns Fraud Analytics or completes an existing PENDING
+transfer. There are no automatic financial POST retries.
+
+Deploy Ledger, Orchestrator and UI together after a clean initialization, with
+writers stopped in both clusters and no in-flight transfers. Old saved browser
+requests belong to the discarded database; use fresh application sessions. No
+incremental migration or mixed-version deployment is supported.

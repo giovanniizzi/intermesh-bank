@@ -75,46 +75,77 @@ func (r *AccountRepository) AdmitTransfer(ctx context.Context, identity dto.Veri
 	}
 	defer tx.Rollback()
 
+	// Resolve without locks first; all account locks precede request/transaction writes.
+	var destination string
+	err = tx.QueryRowContext(ctx, `SELECT destination_account_id FROM intermesh_transactions
+  WHERE transfer_request_id=$1`, string(intent.RequestID)).Scan(&destination)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, `SELECT account_id FROM intermesh_accounts WHERE iban=$1`, intent.Destination).Scan(&destination)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return empty, admissionFailure("resolve destination", err)
+	}
+	if err := lockAccounts(ctx, tx, intent.SourceAccountID, destination); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return empty, ErrTransferAccountNotFound
+		}
+		return empty, admissionFailure("lock accounts", err)
+	}
 	var owner string
 	var sufficient bool
-	err = tx.QueryRowContext(ctx, `SELECT user_id, balance >= $2
-		FROM intermesh_accounts WHERE account_id = $1 FOR UPDATE`,
-		intent.SourceAccountID, intent.Amount).Scan(&owner, &sufficient)
-	if errors.Is(err, sql.ErrNoRows) {
-		return empty, ErrTransferAccountNotFound
-	}
+	err = tx.QueryRowContext(ctx, `SELECT user_id,balance >= $2 FROM intermesh_accounts WHERE account_id=$1`, intent.SourceAccountID, intent.Amount).Scan(&owner, &sufficient)
 	if err != nil {
-		return empty, admissionFailure("lock account", err)
+		return empty, admissionFailure("read source", err)
 	}
 	if owner != identity.OwnerKey {
 		return empty, ErrTransferUnauthorized
 	}
-
 	if result, found, err := loadTransferRequest(ctx, tx, identity, intent); err != nil {
 		return empty, err
 	} else if found {
 		return finishTransferAdmission(tx, result)
 	}
-
-	parent, code, err := transferCycleDecision(ctx, tx, intent)
-	if err != nil {
-		return empty, err
+	if !r.verification.allow(identity) {
+		return empty, ErrVerificationLimited
+	}
+	var code dto.TransferRejectionCode
+	if destination == "" {
+		code = dto.DestinationUnavailable
+	} else if destination == intent.SourceAccountID {
+		code = dto.SelfTransferNotAllowed
+	} else {
+		var name, currentIBAN string
+		if err := tx.QueryRowContext(ctx, `SELECT holder_name,iban FROM intermesh_accounts WHERE account_id=$1`, destination).Scan(&name, &currentIBAN); err != nil {
+			return empty, admissionFailure("read beneficiary", err)
+		}
+		if currentIBAN != intent.Destination {
+			code = dto.DestinationUnavailable
+		} else if !dto.BeneficiaryMatches(intent.BeneficiaryName, name) {
+			code = dto.BeneficiaryNoMatch
+		}
+	}
+	var parent string
+	if code == "" {
+		parent, code, err = transferCycleDecision(ctx, tx, intent)
+		if err != nil {
+			return empty, err
+		}
 	}
 	if code == "" && !sufficient {
 		code = dto.InsufficientFunds
 	}
-	result := dto.TransferAdmissionResult{RequestID: intent.RequestID, Description: intent.Description, Decision: dto.AdmissionAdmitted, RejectionCode: code}
+	result := dto.TransferAdmissionResult{RequestID: intent.RequestID, Description: intent.Description, BeneficiaryName: intent.BeneficiaryName, Decision: dto.AdmissionAdmitted, RejectionCode: code}
 	var rejection any
 	if code != "" {
 		result.Decision, rejection = dto.AdmissionRejected, string(code)
 	}
 	registered, err := tx.ExecContext(ctx, `INSERT INTO intermesh_transfer_requests
 		(transfer_request_id,issuer,subject,source_account_id,target_iban,amount,
-		allow_duplicate_pending_transfer,admission_status,rejection_code,description)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		allow_duplicate_pending_transfer,admission_status,rejection_code,description,beneficiary_name)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 		ON CONFLICT (transfer_request_id) DO NOTHING`, string(intent.RequestID), identity.Issuer,
 		identity.Subject, intent.SourceAccountID, intent.Destination, intent.Amount,
-		intent.AllowDuplicatePendingTransfer, string(result.Decision), rejection, intent.Description)
+		intent.AllowDuplicatePendingTransfer, string(result.Decision), rejection, intent.Description, intent.BeneficiaryName)
 	if err != nil {
 		return empty, admissionFailure("register request", err)
 	}
@@ -135,7 +166,7 @@ func (r *AccountRepository) AdmitTransfer(ctx context.Context, identity dto.Veri
 		return finishTransferAdmission(tx, existing)
 	}
 	if result.Decision == dto.AdmissionAdmitted {
-		if err := createAdmittedFreeze(ctx, tx, intent, parent, &result); err != nil {
+		if err := createAdmittedFreeze(ctx, tx, intent, destination, parent, &result); err != nil {
 			return empty, err
 		}
 	}
@@ -149,26 +180,26 @@ func (r *AccountRepository) AdmitTransfer(ctx context.Context, identity dto.Veri
 func loadTransferRequest(ctx context.Context, tx *sql.Tx, identity dto.VerifiedTransferIdentity,
 	intent dto.TransferIntent) (dto.TransferAdmissionResult, bool, error) {
 	var result dto.TransferAdmissionResult
-	var issuer, subject string
+	var issuer, subject, beneficiary string
 	var termsMatch bool
 	var code, transactionID, state sql.NullString
 	var approved, consistent sql.NullBool
 	err := tx.QueryRowContext(ctx, `SELECT r.issuer,r.subject,
 		r.source_account_id = $2 AND r.target_iban = $3 AND r.amount = $4
-		AND r.allow_duplicate_pending_transfer = $5 AND r.description = $6, r.description,
+		AND r.allow_duplicate_pending_transfer = $5 AND r.description = $6, r.description,r.beneficiary_name,
 		r.admission_status,r.rejection_code,t.transaction_id,t.status,t.duplicate_pending_approved,
 		t.source_account_id = r.source_account_id AND t.target_iban = r.target_iban AND t.amount = r.amount
 		AND t.duplicate_pending_approved = r.allow_duplicate_pending_transfer
 		AND ((NOT t.duplicate_pending_approved AND t.ordinary_transaction_id IS NULL)
 		 OR (t.duplicate_pending_approved AND p.ordinary_transaction_id IS NULL
 		     AND NOT p.duplicate_pending_approved AND p.source_account_id = t.source_account_id
-		     AND p.target_iban = t.target_iban AND p.amount = t.amount))
+		     AND p.target_iban = t.target_iban AND p.amount = t.amount AND p.destination_account_id=t.destination_account_id))
 		FROM intermesh_transfer_requests AS r
 		LEFT JOIN intermesh_transactions AS t ON t.transfer_request_id = r.transfer_request_id
 		LEFT JOIN intermesh_transactions AS p ON p.transaction_id = t.ordinary_transaction_id
 		WHERE r.transfer_request_id = $1`, string(intent.RequestID), intent.SourceAccountID,
 		intent.Destination, intent.Amount, intent.AllowDuplicatePendingTransfer, intent.Description).
-		Scan(&issuer, &subject, &termsMatch, &result.Description, &result.Decision, &code, &transactionID, &state, &approved, &consistent)
+		Scan(&issuer, &subject, &termsMatch, &result.Description, &beneficiary, &result.Decision, &code, &transactionID, &state, &approved, &consistent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, false, nil
 	}
@@ -178,10 +209,11 @@ func loadTransferRequest(ctx context.Context, tx *sql.Tx, identity dto.VerifiedT
 	if issuer != identity.Issuer || subject != identity.Subject {
 		return dto.TransferAdmissionResult{}, false, ErrTransferUnauthorized
 	}
-	if !termsMatch {
+	if !termsMatch || !dto.BeneficiaryMatches(beneficiary, intent.BeneficiaryName) {
 		return dto.TransferAdmissionResult{}, false, ErrTransferIntentConflict
 	}
 	result.RequestID = intent.RequestID
+	result.BeneficiaryName = beneficiary
 	switch result.Decision {
 	case dto.AdmissionAdmitted:
 		if code.Valid || !transactionID.Valid || transactionID.String == "" || !state.Valid ||
@@ -220,7 +252,8 @@ func financialStateValid(state string) bool {
 func transferCycleDecision(ctx context.Context, tx *sql.Tx, intent dto.TransferIntent) (string, dto.TransferRejectionCode, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT o.transaction_id,o.status,
 		o.source_account_id = $1 AND o.target_iban = $2 AND o.amount = $3
-		AND o.ordinary_transaction_id IS NULL AND NOT o.duplicate_pending_approved,
+		AND o.destination_account_id=(SELECT account_id FROM intermesh_accounts WHERE iban=$2)
+        AND o.ordinary_transaction_id IS NULL AND NOT o.duplicate_pending_approved,
 		c.transaction_id,c.status,
 		c.source_account_id = $1 AND c.target_iban = $2 AND c.amount = $3
 		AND c.duplicate_pending_approved AND c.transfer_request_id IS NOT NULL
@@ -274,7 +307,7 @@ func transferCycleDecision(ctx context.Context, tx *sql.Tx, intent dto.TransferI
 	return rootID.String, "", nil
 }
 
-func createAdmittedFreeze(ctx context.Context, tx *sql.Tx, intent dto.TransferIntent, parent string,
+func createAdmittedFreeze(ctx context.Context, tx *sql.Tx, intent dto.TransferIntent, destination, parent string,
 	result *dto.TransferAdmissionResult) error {
 	if err := tx.QueryRowContext(ctx, `SELECT 'TX-IM-' || gen_random_uuid()::text`).Scan(&result.TransactionID); err != nil {
 		return admissionFailure("generate transaction ID", err)
@@ -294,9 +327,9 @@ func createAdmittedFreeze(ctx context.Context, tx *sql.Tx, intent dto.TransferIn
 	}
 	inserted, err := tx.ExecContext(ctx, `INSERT INTO intermesh_transactions
 		(transaction_id,source_account_id,target_iban,amount,status,
-		transfer_request_id,duplicate_pending_approved,ordinary_transaction_id)
-		VALUES ($1,$2,$3,$4,'PENDING',$5,$6,$7)`, result.TransactionID, intent.SourceAccountID,
-		intent.Destination, intent.Amount, string(intent.RequestID), parent != "", parentValue)
+		transfer_request_id,duplicate_pending_approved,ordinary_transaction_id,destination_account_id)
+		VALUES ($1,$2,$3,$4,'PENDING',$5,$6,$7,$8)`, result.TransactionID, intent.SourceAccountID,
+		intent.Destination, intent.Amount, string(intent.RequestID), parent != "", parentValue, destination)
 	if err != nil {
 		return admissionFailure("insert frozen transaction", err)
 	}
