@@ -94,12 +94,12 @@ DECLARE
 BEGIN
     FOR transfer IN
         SELECT * FROM (VALUES
-            (1, 'ACC-1001', 'ACC-3003', 125.00, 'Rimborso cena e spese', TIMESTAMP '2026-11-23 10:00:00'),
-            (2, 'ACC-3003', 'ACC-1001',  80.00, 'Regalo di compleanno',  TIMESTAMP '2026-11-24 10:00:00'),
-            (3, 'ACC-1001', 'ACC-3003', 250.00, 'Contributo viaggio',    TIMESTAMP '2026-11-25 10:00:00'),
-            (4, 'ACC-3003', 'ACC-1001',  45.00, 'Biglietti cinema',      TIMESTAMP '2026-11-26 10:00:00'),
-            (5, 'ACC-1001', 'ACC-3003',  35.00, 'Rimborso spesa',        TIMESTAMP '2026-11-27 10:00:00'),
-            (6, 'ACC-3003', 'ACC-1001', 110.00, 'Spese condivise',       TIMESTAMP '2026-11-28 10:00:00')
+            (1, 'ACC-1001', 'ACC-3003', 125.00, 'Dinner and shared expenses', TIMESTAMP '2026-11-23 10:00:00'),
+            (2, 'ACC-3003', 'ACC-1001',  80.00, 'Birthday gift',  TIMESTAMP '2026-11-24 10:00:00'),
+            (3, 'ACC-1001', 'ACC-3003', 250.00, 'Trip contribution',    TIMESTAMP '2026-11-25 10:00:00'),
+            (4, 'ACC-3003', 'ACC-1001',  45.00, 'Movie tickets',      TIMESTAMP '2026-11-26 10:00:00'),
+            (5, 'ACC-1001', 'ACC-3003',  35.00, 'Grocery reimbursement',        TIMESTAMP '2026-11-27 10:00:00'),
+            (6, 'ACC-3003', 'ACC-1001', 110.00, 'Shared expenses',       TIMESTAMP '2026-11-28 10:00:00')
         ) AS demo(ordinal, source_id, destination_id, amount, description, requested_at)
         ORDER BY ordinal
     LOOP

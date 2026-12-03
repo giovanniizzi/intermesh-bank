@@ -76,12 +76,12 @@ settles these six internal transfers in order:
 
 | Date (2026) | Sender | Recipient | Amount | Description |
 | --- | --- | --- | ---: | --- |
-| November 23 | Mario Rossi | Giovanni Izzi | €125.00 | Rimborso cena e spese |
-| November 24 | Giovanni Izzi | Mario Rossi | €80.00 | Regalo di compleanno |
-| November 25 | Mario Rossi | Giovanni Izzi | €250.00 | Contributo viaggio |
-| November 26 | Giovanni Izzi | Mario Rossi | €45.00 | Biglietti cinema |
-| November 27 | Mario Rossi | Giovanni Izzi | €35.00 | Rimborso spesa |
-| November 28 | Giovanni Izzi | Mario Rossi | €110.00 | Spese condivise |
+| November 23 | Mario Rossi | Giovanni Izzi | €125.00 | Dinner and shared expenses |
+| November 24 | Giovanni Izzi | Mario Rossi | €80.00 | Birthday gift |
+| November 25 | Mario Rossi | Giovanni Izzi | €250.00 | Trip contribution |
+| November 26 | Giovanni Izzi | Mario Rossi | €45.00 | Movie tickets |
+| November 27 | Mario Rossi | Giovanni Izzi | €35.00 | Grocery reimbursement |
+| November 28 | Giovanni Izzi | Mario Rossi | €110.00 | Shared expenses |
 
 Each transfer debits the sender's available funds and credits the recipient once.
 All six settlements run in one atomic SQL block with a sufficient-funds check for

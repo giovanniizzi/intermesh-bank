@@ -209,12 +209,12 @@ func assertDemoTransfers(t *testing.T, repo *AccountRepository) {
 	transfers := []struct {
 		source, destination, amount, description, beneficiary string
 	}{
-		{"ACC-1001", "ACC-3003", "125.00", "Rimborso cena e spese", "Giovanni Luca Izzi"},
-		{"ACC-3003", "ACC-1001", "80.00", "Regalo di compleanno", "Mario Rossi"},
-		{"ACC-1001", "ACC-3003", "250.00", "Contributo viaggio", "Giovanni Luca Izzi"},
-		{"ACC-3003", "ACC-1001", "45.00", "Biglietti cinema", "Mario Rossi"},
-		{"ACC-1001", "ACC-3003", "35.00", "Rimborso spesa", "Giovanni Luca Izzi"},
-		{"ACC-3003", "ACC-1001", "110.00", "Spese condivise", "Mario Rossi"},
+		{"ACC-1001", "ACC-3003", "125.00", "Dinner and shared expenses", "Giovanni Luca Izzi"},
+		{"ACC-3003", "ACC-1001", "80.00", "Birthday gift", "Mario Rossi"},
+		{"ACC-1001", "ACC-3003", "250.00", "Trip contribution", "Giovanni Luca Izzi"},
+		{"ACC-3003", "ACC-1001", "45.00", "Movie tickets", "Mario Rossi"},
+		{"ACC-1001", "ACC-3003", "35.00", "Grocery reimbursement", "Giovanni Luca Izzi"},
+		{"ACC-3003", "ACC-1001", "110.00", "Shared expenses", "Mario Rossi"},
 	}
 	ibans := map[string]string{"ACC-1001": "IT7900001001", "ACC-3003": "IT5400003003"}
 	for i, transfer := range transfers {
