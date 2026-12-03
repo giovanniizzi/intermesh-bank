@@ -72,7 +72,12 @@ func PostgresBeforeTransferRequests(t *testing.T) *sql.DB {
 
 func ApplyTransferRequestsMigration(t *testing.T, db *sql.DB) {
 	t.Helper()
-	if _, err := db.Exec(readSQL(t, "003-transfer-requests.sql")); err != nil {
+	// Financial tests supply their own accounts and transfers; test demo seeding separately.
+	schema, _, found := strings.Cut(readSQL(t, "003-transfer-requests.sql"), "-- Demo transfer history (fresh initialization only).")
+	if !found {
+		t.Fatal("transfer schema/demo-data boundary not found")
+	}
+	if _, err := db.Exec(schema); err != nil {
 		t.Fatal(err)
 	}
 }

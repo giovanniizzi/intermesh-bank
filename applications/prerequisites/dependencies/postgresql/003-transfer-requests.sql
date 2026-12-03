@@ -83,3 +83,59 @@ CREATE INDEX ix_intermesh_pending_transfer
     ON intermesh_transactions (source_account_id, target_iban, amount)
     WHERE status = 'PENDING';
 
+-- Demo transfer history (fresh initialization only).
+-- Each historical settlement debits its source and credits its recipient atomically.
+DO $$
+DECLARE
+    transfer RECORD;
+    sender intermesh_accounts%ROWTYPE;
+    recipient intermesh_accounts%ROWTYPE;
+    request_id UUID;
+BEGIN
+    FOR transfer IN
+        SELECT * FROM (VALUES
+            (1, 'ACC-1001', 'ACC-3003', 125.00, 'Rimborso cena e spese', TIMESTAMP '2026-11-23 10:00:00'),
+            (2, 'ACC-3003', 'ACC-1001',  80.00, 'Regalo di compleanno',  TIMESTAMP '2026-11-24 10:00:00'),
+            (3, 'ACC-1001', 'ACC-3003', 250.00, 'Contributo viaggio',    TIMESTAMP '2026-11-25 10:00:00'),
+            (4, 'ACC-3003', 'ACC-1001',  45.00, 'Biglietti cinema',      TIMESTAMP '2026-11-26 10:00:00'),
+            (5, 'ACC-1001', 'ACC-3003',  35.00, 'Rimborso spesa',        TIMESTAMP '2026-11-27 10:00:00'),
+            (6, 'ACC-3003', 'ACC-1001', 110.00, 'Spese condivise',       TIMESTAMP '2026-11-28 10:00:00')
+        ) AS demo(ordinal, source_id, destination_id, amount, description, requested_at)
+        ORDER BY ordinal
+    LOOP
+        SELECT * INTO STRICT sender FROM intermesh_accounts WHERE account_id = transfer.source_id;
+        SELECT * INTO STRICT recipient FROM intermesh_accounts WHERE account_id = transfer.destination_id;
+        request_id := ('de000000-0000-4000-8000-' || lpad(transfer.ordinal::TEXT, 12, '0'))::UUID;
+
+        UPDATE intermesh_accounts SET balance = balance - transfer.amount
+            WHERE account_id = sender.account_id AND balance >= transfer.amount;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Insufficient opening funds for demo transfer %', transfer.ordinal;
+        END IF;
+        UPDATE intermesh_accounts SET balance = balance + transfer.amount
+            WHERE account_id = recipient.account_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Recipient missing for demo transfer %', transfer.ordinal;
+        END IF;
+
+        INSERT INTO intermesh_transfer_requests (
+            transfer_request_id, issuer, subject, source_account_id, target_iban,
+            amount, beneficiary_name, description, allow_duplicate_pending_transfer,
+            admission_status, created_at
+        ) VALUES (
+            request_id, 'https://seed.intermesh.example.invalid/realms/intermesh-bank',
+            'demo-seed:' || sender.user_id, sender.account_id, recipient.iban,
+            transfer.amount, recipient.holder_name, transfer.description, FALSE,
+            'ADMITTED', transfer.requested_at AT TIME ZONE 'UTC'
+        );
+        INSERT INTO intermesh_transactions (
+            transaction_id, transfer_request_id, source_account_id, destination_account_id,
+            target_iban, amount, status, timestamp, settled_at
+        ) VALUES (
+            'TX-IM-' || request_id::TEXT, request_id, sender.account_id, recipient.account_id,
+            recipient.iban, transfer.amount, 'APPROVED', transfer.requested_at,
+            transfer.requested_at + INTERVAL '1 second'
+        );
+    END LOOP;
+END $$;
+
